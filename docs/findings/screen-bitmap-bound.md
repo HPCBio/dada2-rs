@@ -86,3 +86,48 @@ Jobs 33554 (gate), 33556 and 33603 (A/B); data in
 - **The screen is no longer the largest cost on PacBio** (42 s screen against
   58 s align), so overlapping the two passes (#342 item 3) is worth less than
   it was. On NovaSeq the screen (610 s) still dominates.
+
+## Laying the bound out for the memory system (#366)
+
+After the bound, the NovaSeq screen pass was limited by memory contention
+([#360](https://github.com/HPCBio/dada2-rs/issues/360)), not by work. A count
+probe (job 34180) split its 62.5e9 screened pairs into 94.1% rejected by the
+bound, 4.2% that read the count vectors and fail, and 1.7% that pass. A
+rejected pair still read about four cache lines: one or two of its `Raw`, and
+its bitmap, a separate 128-byte allocation spanning two or three lines.
+
+Two changes, which only pay together:
+
+- **Packed bitmaps:** every raw's bitmap in one cache-aligned arena, in raw
+  order (`assign_kmers_packed`), two lines each at k=5.
+- **`Raw` layout:** `repr(C, align(64))` with `seq`, `kmer_bound`, `reads` and
+  `lock` first, and the screen tests the bound before reading `kmer8`.
+  A rejected pair reads one line of its `Raw` and two of bitmap.
+
+NovaSeq `dada-pooled`, 40 threads on 5 whole L3 domains of node 0
+(`compute-5-6`), three reps per arm in interleaved order, outputs identical to
+`main` in every run. Demand DRAM fills are Zen 3 `r0843`.
+
+| arm | screen (s) | loop (s) | wall (s) | cycles (e12) | demand DRAM fills (e9) |
+|---|---|---|---|---|---|
+| `main` (both jobs) | 338–354 | 630–644 | 690–705 | 54.9–56.9 | 82–89 |
+| packed bitmaps only | 338–381 | 625–667 | 686–726 | 55.3–60.8 | 13.6–13.8 |
+| layout only | 304–305 | 598–600 | 657–660 | 50.8–51.2 | 76–81 |
+| both | **177–178** | **469–471** | **527–531** | **35.2–35.3** | 15.3–15.8 |
+
+Jobs 34181 and 34182; data in `results/2026-11-26-issue358/` on the cluster.
+
+- **Both: screen −49%, loop −27%, wall −25%** against `main`, on the same
+  instruction count and peak RSS. The six runs fall within 0.4% of each other,
+  where `main` varies run to run; the screen no longer sits on the contention
+  knee at 40 threads.
+- **Packing alone moved no time.** Its fills fall sixfold because the
+  prefetcher streams the arena, so loads stop waiting on DRAM without fewer
+  bytes moving. The scattered `Raw` lines still set the pace.
+- **The layout alone is −13%.** The bitmaps it reads are still scattered
+  allocations, so most fills remain.
+- **Fill counts are not bytes.** `r0843` counts demand fills only; a change
+  that turns them into prefetches can cut the counter without cutting time.
+
+The tighter-bound and 4-bit-count options in #366 target the 4.2% of pairs that
+read the vectors; after this they are a smaller share of a smaller pass.

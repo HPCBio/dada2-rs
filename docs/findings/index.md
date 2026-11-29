@@ -334,7 +334,10 @@ reader benefit. Three homes, and only three:
   on by default for k ≤ 7.** `dada-pooled` at 48 threads: −9% MiSeq, −11%
   PacBio, −30% NovaSeq; NovaSeq `learn-errors` −46%. Also a caution: the
   offline gate predicted k = 5 would barely gain, and the end-to-end run
-  showed five times its estimate.
+  showed five times its estimate. A follow-up (#366) packs the
+  bitmaps into one arena and puts `Raw`'s hot fields in its first cache line:
+  NovaSeq screen pass −49%, `dada-pooled` −25%; neither change alone gains
+  more than a third of that.
 - [Inside `b_compare`: the serial remainder](compare-serial-fold.md) — the 329 s
   (48% of `run_dada`) that was neither the parallel map nor the store. Attributed
   first, on the issue's own insistence that an optimisation not be designed
