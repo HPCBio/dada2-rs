@@ -214,26 +214,77 @@ impl KmerScreen {
 /// cutoff fails the screen without reading the `4^k`-byte count vectors. The
 /// bitmap is 8x smaller than those. `excess` comes from the sequence, not from
 /// `kmer8`, whose counts saturate at 255.
+///
+/// The bitmap lives in a [`BoundArena`] shared by many raws (#366). The screen
+/// reads one bitmap per raw in raw order, so packing them back to back, each
+/// on its own cache lines, replaces ~2.75 scattered lines per pair with 2
+/// sequential ones.
 #[derive(Clone)]
 pub struct KmerBound {
-    bits: Box<[u64]>,
+    arena: std::sync::Arc<BoundArena>,
+    slot: u32,
     excess: u32,
 }
 
-impl KmerBound {
-    fn new(seq: &[u8], kmer8: &[u8], k: usize) -> Self {
-        let mut bits = vec![0u64; kmer8.len().div_ceil(64)].into_boxed_slice();
+/// One cache line of bitmap words.
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(64))]
+struct BoundLine([u64; 8]);
+
+/// Presence bitmaps of many raws, back to back, each starting on a cache line
+/// (#366). [`assign_kmers_packed`] builds one for a whole pool;
+/// [`raw_assign_kmers`] builds a one-slot arena per raw.
+pub struct BoundArena {
+    /// `u64` words per bitmap: `4^k / 64`, rounded up.
+    words: usize,
+    /// Cache lines per bitmap.
+    stride: usize,
+    lines: Box<[BoundLine]>,
+}
+
+impl BoundArena {
+    fn new(k: usize, slots: usize) -> Self {
+        let words = (1usize << (2 * k)).div_ceil(64);
+        let stride = words.div_ceil(8);
+        BoundArena {
+            words,
+            stride,
+            lines: vec![BoundLine::default(); slots * stride].into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    fn bits(&self, slot: u32) -> &[u64] {
+        let lines = &self.lines[slot as usize * self.stride..][..self.stride];
+        // SAFETY: `BoundLine` is `repr(C)` over `[u64; 8]` with no padding, so
+        // `stride` consecutive lines are `stride * 8 >= words` contiguous,
+        // initialised, aligned `u64`s that live as long as `self`.
+        unsafe { std::slice::from_raw_parts(lines.as_ptr().cast::<u64>(), self.words) }
+    }
+
+    /// Set slot `slot`'s bitmap from `kmer8` and return its excess.
+    fn fill(&mut self, slot: usize, seq: &[u8], kmer8: &[u8], k: usize) -> u32 {
+        let lines = &mut self.lines[slot * self.stride..][..self.stride];
         let mut distinct = 0u32;
         for (i, &c) in kmer8.iter().enumerate() {
             if c > 0 {
-                bits[i / 64] |= 1 << (i % 64);
+                lines[i / 512].0[(i / 64) % 8] |= 1 << (i % 64);
                 distinct += 1;
             }
         }
         let nkmers = seq.windows(k).filter(|w| encode_kmer(w).is_some()).count() as u32;
+        nkmers - distinct
+    }
+}
+
+impl KmerBound {
+    fn new(seq: &[u8], kmer8: &[u8], k: usize) -> Self {
+        let mut arena = BoundArena::new(k, 1);
+        let excess = arena.fill(0, seq, kmer8, k);
         KmerBound {
-            bits,
-            excess: nkmers - distinct,
+            arena: std::sync::Arc::new(arena),
+            slot: 0,
+            excess,
         }
     }
 
@@ -249,7 +300,8 @@ impl KmerBound {
         k: usize,
         cutoff: f64,
     ) -> bool {
-        let shared = crate::simd::and_popcount(&self.bits, &other.bits);
+        let shared =
+            crate::simd::and_popcount(self.arena.bits(self.slot), other.arena.bits(other.slot));
         let scale = (len1.min(len2) - k + 1) as f64;
         1.0 - (shared + self.excess.min(other.excess)) as f64 / scale > cutoff
     }
@@ -283,6 +335,35 @@ pub fn raw_assign_kmers(raw: &mut Raw, k: usize) {
     };
     raw.kmer8 = Some(screen);
     raw.kord = Some(assign_kmer_order(&raw.seq, k));
+}
+
+/// [`raw_assign_kmers`] for a whole pool, with every raw's bound bitmap in one
+/// [`BoundArena`] in raw order (#366). The arena is allocated before the
+/// per-raw vectors, so it is one contiguous block. Same vectors and bounds as
+/// calling [`raw_assign_kmers`] on each raw.
+pub fn assign_kmers_packed(raws: &mut [Raw], k: usize) {
+    if k >= SPARSE_KMER_MIN || !kmer_bound_gate() {
+        for raw in raws.iter_mut() {
+            raw_assign_kmers(raw, k);
+        }
+        return;
+    }
+    let mut arena = BoundArena::new(k, raws.len());
+    let mut excess = Vec::with_capacity(raws.len());
+    for (slot, raw) in raws.iter_mut().enumerate() {
+        let v = assign_kmer8(&raw.seq, k);
+        excess.push(arena.fill(slot, &raw.seq, &v, k));
+        raw.kmer8 = Some(KmerScreen::Dense(v));
+        raw.kord = Some(assign_kmer_order(&raw.seq, k));
+    }
+    let arena = std::sync::Arc::new(arena);
+    for (slot, (raw, excess)) in raws.iter_mut().zip(excess).enumerate() {
+        raw.kmer_bound = Some(KmerBound {
+            arena: arena.clone(),
+            slot: slot as u32,
+            excess,
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -471,6 +552,61 @@ mod bound_tests {
             assert!(
                 caught * 2 > far,
                 "k={k}: bound caught only {caught} of {far} far pairs"
+            );
+        }
+    }
+
+    /// The packed arena gives each raw the same vectors and the same bound
+    /// verdicts as building it alone (#366), at k from 3 to 7, including k
+    /// whose bitmap is shorter than a cache line.
+    #[test]
+    fn packed_bounds_match_per_raw() {
+        let mut st = 0x366u64;
+        let seqs: Vec<Vec<u8>> = corpus(&mut st)
+            .into_iter()
+            .filter(|s| s.len() > 8)
+            .collect();
+        for k in 3..=7usize {
+            let mut alone: Vec<Raw> = seqs
+                .iter()
+                .map(|s| Raw::new(s.clone(), None, 1, false))
+                .collect();
+            let mut packed: Vec<Raw> = seqs
+                .iter()
+                .map(|s| Raw::new(s.clone(), None, 1, false))
+                .collect();
+            for r in &mut alone {
+                raw_assign_kmers(r, k);
+            }
+            assign_kmers_packed(&mut packed, k);
+            for (a, p) in alone.iter().zip(&packed) {
+                assert_eq!(a.kord, p.kord, "k={k}");
+                match (&a.kmer8, &p.kmer8) {
+                    (Some(KmerScreen::Dense(x)), Some(KmerScreen::Dense(y))) => {
+                        assert_eq!(x, y, "k={k}")
+                    }
+                    _ => panic!("k={k}: expected dense screens"),
+                }
+            }
+            let mut rejected = 0u32;
+            for cutoff in [0.1, 0.3, 0.42] {
+                for i in 0..seqs.len() {
+                    for j in 0..seqs.len() {
+                        let (l1, l2) = (seqs[i].len(), seqs[j].len());
+                        let ba = alone[i].kmer_bound.as_ref().unwrap();
+                        let bp = packed[i].kmer_bound.as_ref().unwrap();
+                        let ra =
+                            ba.rejects(alone[j].kmer_bound.as_ref().unwrap(), l1, l2, k, cutoff);
+                        let rp =
+                            bp.rejects(packed[j].kmer_bound.as_ref().unwrap(), l1, l2, k, cutoff);
+                        assert_eq!(ra, rp, "k={k} cutoff={cutoff} pair {i},{j}");
+                        rejected += rp as u32;
+                    }
+                }
+            }
+            assert!(
+                rejected > 0,
+                "k={k}: no pair rejected, so nothing was compared"
             );
         }
     }
