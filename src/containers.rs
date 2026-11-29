@@ -75,9 +75,22 @@ pub enum BirthType {
 
 /// A unique sequence variant with its quality and abundance data.
 /// Equivalent to the C++ `Raw` struct.
+///
+/// `repr(C, align(64))` keeps the fields the compare map reads for every
+/// screened pair (`seq`'s length, `kmer_bound`, `reads`, `lock`) in the first
+/// cache line of each `Raw`, so a pair the bound rejects touches one line of
+/// it (#366). Keep them first.
+#[repr(C, align(64))]
 pub struct Raw {
     /// Sequence encoded as A=1, C=2, G=3, T=4 (mirrors C++ char* seq).
     pub seq: Vec<u8>,
+    /// Bitmap and excess for the exact screen bound in front of `kmer8`
+    /// (#295); built with dense `kmer8` unless `DADA2RS_KMER_BOUND=0`.
+    pub kmer_bound: Option<KmerBound>,
+    /// Number of reads of this unique sequence.
+    pub reads: u32,
+    /// When true, this Raw is locked to its current cluster in greedy mode.
+    pub lock: bool,
     /// Per-position quality scores rounded to u8; `None` when qualities are
     /// unavailable. Stored as u8 to match the C++ memory-saving approach.
     pub qual: Option<Vec<u8>>,
@@ -91,9 +104,6 @@ pub struct Raw {
     /// ≥255× in both sequences, essentially never for amplicons); on that path
     /// it is recomputed from `seq` in `raw_align_with_buf`.
     pub kmer8: Option<KmerScreen>,
-    /// Bitmap and excess for the exact screen bound in front of `kmer8`
-    /// (#295); built with dense `kmer8` unless `DADA2RS_KMER_BOUND=0`.
-    pub kmer_bound: Option<KmerBound>,
     /// K-mers in the order they appear along the sequence; populated by kmers module.
     pub kord: Option<Vec<u16>>,
     /// Winnowed minimizer sketch, populated only under
@@ -103,16 +113,12 @@ pub struct Raw {
     /// because the gapless fast path keys off the k-order vector rather than off
     /// the screen.
     pub minimizers: Option<crate::minimizers::MinimizerSketch>,
-    /// Number of reads of this unique sequence.
-    pub reads: u32,
     /// Index of this Raw in `B.raws`.
     pub index: u32,
     /// Abundance p-value relative to the current cluster.
     pub p: f64,
     /// Most recent comparison result against a cluster center.
     pub comp: Comparison,
-    /// When true, this Raw is locked to its current cluster in greedy mode.
-    pub lock: bool,
     /// When true, this Raw will be error-corrected to its cluster center.
     pub correct: bool,
 }
@@ -629,5 +635,27 @@ mod assign_center_tests {
         let b = B::new(raws, 1e-40, 1e-4, false);
         assert_eq!(b.clusters[0].center, Some(0));
         assert_eq!(b.clusters[0].seq, b.raws[0].seq);
+    }
+
+    /// The fields every screened pair reads sit in `Raw`'s first cache line
+    /// (#366). Fails if a field is added ahead of them or the alignment goes.
+    #[test]
+    fn raw_hot_fields_share_first_cache_line() {
+        use std::mem::{align_of, offset_of, size_of};
+        assert_eq!(align_of::<Raw>(), 64);
+        for (name, end) in [
+            ("seq", offset_of!(Raw, seq) + size_of::<Vec<u8>>()),
+            (
+                "kmer_bound",
+                offset_of!(Raw, kmer_bound) + size_of::<Option<crate::kmers::KmerBound>>(),
+            ),
+            ("reads", offset_of!(Raw, reads) + size_of::<u32>()),
+            ("lock", offset_of!(Raw, lock) + size_of::<bool>()),
+        ] {
+            assert!(
+                end <= 64,
+                "{name} ends at byte {end}, past the first cache line"
+            );
+        }
     }
 }
