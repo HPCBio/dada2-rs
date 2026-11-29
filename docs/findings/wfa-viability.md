@@ -1,22 +1,26 @@
-# WFA as an alignment backend: viable, but not a drop-in
+# WFA as an alignment backend: correct, but not faster
 
-**Verdict: WFA is a working experimental backend and stays experimental.** It is
-competitive or faster than the banded Needleman-Wunsch path on every workload we
-measured once two bugs were fixed — but it is **not byte-identical to NW**, and
-the reason is an upstream paradigm mismatch we cannot fix from this repository.
-Needleman-Wunsch remains the default and the error-model backend.
+**Verdict: WFA is a correct experimental backend and stays experimental.** Since
+the October 2026 re-evaluation
+([#51](https://github.com/HPCBio/dada2-rs/issues/51)) its ends-free alignments
+score the same as NW's, but at production builds it is never faster than NW, and
+usually slower. Needleman-Wunsch remains the default and the error-model
+backend.
 
-Two independent results, which are easy to conflate:
+Two results, which are easy to conflate:
 
-- **Speed — solved.** The "WFA is slow on PacBio" problem was two bugs, not the
-  algorithm. Banding it and capping its edit budget turn a 2.3× slowdown into a
-  result that *beats* NW (141.8 s → 59.1 s vs NW's 61.7 s). The residual slowdown
-  was **k=5-only**; at the recommended PacBio k=7 WFA was already 1.8× faster
-  uncapped.
-- **Correctness — open, and it does not close by itself.** WFA under-credits free
-  end-gaps when the match score is non-zero. This is invisible on the concordance
-  fixtures and visible at scale (Jaccard ~0.92–0.95 vs NW, unbounded). The edit
-  cap does not mask it, and no configuration change fixes it.
+- **Correctness — closed.** The ends-free divergence described below was a bug
+  in C WFA2-lib's free-end handling, inherited by the Rust port. The HPCBio fork
+  of `wfa2lib-rs` fixes it behind an opt-in corrected mode, which dada2-rs uses.
+  The 10,000-pair parity sweep now finds no disagreement; the remaining NW/WFA
+  differences are equal-score ties.
+- **Speed — no win.** On 95 PacBio samples at native builds, WFA `global` ties NW
+  and WFA ends-free is 19% slower. The September "beats NW" results came from
+  the fixtures, before the fixes and before NW was batched.
+
+The sections from [Speed: two bugs](#speed-two-bugs-in-order) to
+[What it costs in ASVs](#what-it-costs-in-asvs) record the September 2026 state,
+which the [re-evaluation](#re-evaluation-october-2026) supersedes.
 
 ## Why WFA at all
 
@@ -157,6 +161,50 @@ and the effect still exists: small fixtures do not contain enough of the
 distribution to show it, the same trap documented in
 [the minimizer work](minimizer-screening.md).
 
+## Re-evaluation, October 2026
+
+Pinned to HPCBio/wfa2lib-rs `96c1f23`: `Compat::Corrected`, begin-free dominance
+pruning and an end-to-end fix
+([#51](https://github.com/HPCBio/dada2-rs/issues/51#issuecomment-6271323291)).
+
+**Correctness.** The trailing-end misses (upstream WFA2-lib #102) and the
+related whole-length free-end hits share one cause in C WFA2-lib: with a match
+reward it charges skipped begin-free bases but not the trailing bases it skips
+at a free end, so those alignments look cheaper than they are. Corrected mode
+charges them and searches until no later cell can win. Results:
+
+- `sweep_wfa_parity`: 0 of 10,000 random pairs disagree with `align_endsfree`
+  on score.
+- 7,980 real pairs each from PacBio MSA-1003 and the MiSeq SOP: every score
+  equal.
+- Remaining differences are ties: equal-score alignments with different
+  substitution counts, on ~2.8% of PacBio pairs and 0.7% of MiSeq pairs. On 95
+  PacBio samples they moved a few low-abundance ASVs (3 gained, 4 lost, 141 of
+  2.39M reads).
+
+**Speed.** PacBio 95 samples, `dada-pooled`, k=7, 48 threads, NUMA interleave,
+2 reps, total wall:
+
+| | `--release` | `release-native` |
+|---|---|---|
+| NW, ends-free | 556 s | 390 s |
+| WFA, ends-free | 902 s | 465 s |
+| WFA, `--end-model global` | 599 s | 393 s |
+
+- **Native builds matter more than the backend:** −30% for NW, up to −48% for
+  WFA.
+- **Why WFA doesn't win:** at this divergence banded NW and WFA cost the same
+  per aligned pair, and ends-free WFA still pays for free start gaps (pruning
+  cut that from ~3× to ~1.5× per pair).
+- **NW has moved on since:** batched alignment (#337) and the AVX2 kernel
+  (#336) made the default path faster again, so the gap is now wider than this
+  table shows.
+
+The open question is whether a tighter k-mer screen changes the balance
+([#290](https://github.com/HPCBio/dada2-rs/issues/290)); its arms need the
+`--wfa-max-edits` cap fixed first
+([#312](https://github.com/HPCBio/dada2-rs/issues/312)).
+
 ## Do not retry
 
 - **The edit cap as a correctness fix.** It bounds cost, not correctness. The
@@ -175,9 +223,9 @@ distribution to show it, the same trap documented in
    `--align-backend wfa2`, a source build with `--features wfa`, and an
    EXPERIMENTAL label. It is not a candidate for promotion while it changes
    low-abundance calls.
-2. **A real fix is a match-aware wavefront cost** — fork work on `wfa2lib-rs`,
-   not configuration and not adapter work. Everything reachable from this side
-   has been tried.
+2. **The correctness fix was fork work, as predicted.** It landed in
+   `wfa2lib-rs` as an opt-in corrected mode (October 2026), not in the adapter
+   or the configuration.
 3. **Both WFA gates are in CI.** Illumina and PacBio k=5 (at the default cap)
    both run the WFA backend through the concordance harness, so a regression
    surfaces without anyone remembering to check.
@@ -198,8 +246,11 @@ distribution to show it, the same trap documented in
 
 [#49](https://github.com/HPCBio/dada2-rs/issues/49) (paradigm evaluation, open —
 also holds the separate pair-HMM avenue),
+[#290](https://github.com/HPCBio/dada2-rs/issues/290) (tighter screen × backend),
+[#312](https://github.com/HPCBio/dada2-rs/issues/312) (`--wfa-max-edits` cap),
 [#50](https://github.com/HPCBio/dada2-rs/pull/50) (backend, merged),
-[#51](https://github.com/HPCBio/dada2-rs/issues/51) (long-read optimisation),
+[#51](https://github.com/HPCBio/dada2-rs/issues/51) (long-read optimisation and
+the October re-evaluation),
 [#52](https://github.com/HPCBio/dada2-rs/pull/52) (banding, merged),
 [#63](https://github.com/HPCBio/dada2-rs/issues/63) (crates.io feature gate).
 Flags and build instructions: [Parameters](../parameters.md#experimental-wfa-alignment-backend)

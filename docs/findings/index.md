@@ -207,21 +207,15 @@ reader benefit. Three homes, and only three:
   rather than three knobs. Survey conclusion: the field is *accelerating* global
   DP, not replacing it, so only two candidates clear the bar -- WFA and a
   pair-HMM.
-- [WFA as an alignment backend](wfa-viability.md) — **viable, not a drop-in.**
-  Two results that are easy to conflate. The speed problem is *solved and was
-  never what it looked like*: banding the aligner and capping its edit budget
-  turn a 2.3x PacBio slowdown into 141.8 -> 59.1 s, beating NW's 61.7 s, and the
-  slowdown was **k=5-only** -- at the recommended k=7 WFA was already 1.8x faster
-  uncapped, because the screen, not the aligner, decides which divergent pairs
-  WFA has to pay O(n*s) on. The correctness problem is **open and cannot be
-  closed from this repository**: WFA under-credits free end-gaps when the match
-  score is non-zero (upstream WFA2-lib #102), which an isolation run pins at 98%
-  of the divergence -- 550/10,000 ends-free vs 9/10,000 global -- so the gap
-  model is not implicated and affine scoring would make it worse. It is
-  invisible on the concordance fixtures (93 = 93 ASVs, recall and precision
-  1.000) and real at scale (Jaccard ~0.92-0.95 vs NW), which is the
-  fixture-coverage trap again. Four proposed fixes are ruled out, including the
-  edit cap itself: it bounds cost, not correctness. NW stays the default and the
+- [WFA as an alignment backend](wfa-viability.md) — **correct, but not
+  faster.** The September 2026 picture had two results: the PacBio slowdown was
+  two bugs (no band, no edit budget) and k=5-only, and WFA under-credited free
+  end gaps under a non-zero match score, invisible on the fixtures but Jaccard
+  ~0.92-0.95 vs NW at scale. The October re-evaluation reversed half of it. The
+  divergence was a C WFA2-lib free-end bug, now fixed in the `wfa2lib-rs` fork's
+  corrected mode (0/10,000 parity sweep, only equal-score ties left); but at
+  native builds on 95 PacBio samples WFA `global` only ties NW and ends-free is
+  19% slower, and NW has been batched since. NW stays the default and the
   error-model backend.
 - [Pooled memory: peeling the peak](pooled-memory.md) — pooled `dada` on 93
   PacBio samples went **52.3 → 13.6 GB at k=7**, and k=8 from 42.8 GB to 13.6 GB

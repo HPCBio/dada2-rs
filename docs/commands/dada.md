@@ -437,6 +437,14 @@ MSA-1003 mock, giving 1–20% of reads a ragged start (±1–3 bases), or leavin
 the full forward primer on 1–5% of them, gave the same ASVs under all three
 models (#289).
 
+**Indel variants near the ends.** For the same reason, without `--indel-rates`
+a variant that differs from its centre only by indels is absorbed under every
+model. `ends-free` keeps some of these by accident when the indel sits near a
+read end: the free end gap misaligns the shared sequence past it into
+substitutions. `global` places the indel as gaps and absorbs the variant, as R
+does for an indel mid-read. To keep real indel variants near the ends under
+`global`, use the indel-aware λ above (#289).
+
 Both backends honour the setting; chimera detection keeps R's model. The value
 is recorded in the error model, and `dada` warns when its own differs. Against
 truth (MiSeq SOP Mock, PacBio MSA-1003) neither opt-in model changes ASV calls;
