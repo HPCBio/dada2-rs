@@ -194,7 +194,14 @@ NUMA_POLICY=none         # default first-touch — for comparing against results
 NUMA_NODE=0              # which domain, for bind (a preference for auto)
 NUMA_MEM=preferred       # --preferred=N instead of --membind=N; spills over
                          #   instead of failing when the node is full
+NUMA_CPUS=node           # --cpunodebind=N instead of whole L3 domains
 ```
+
+A bind packs the threads onto just enough whole L3 domains, one CPU per core
+(#360): NovaSeq's loop ran 11% faster on 6 whole domains than on all of node 0
+at 48 threads. See [Thread scaling and memory
+placement](thread-scaling-and-placement.md#inside-a-bound-node-whole-l3-domains-and-fewer-threads).
+Timings taken before then used the whole node; compare under `NUMA_CPUS=node`.
 
 The default changed once binding's reproducibility was measured: in #360's
 job 33963 two bound NovaSeq reps differed by 2.9%, against 1.5% interleaved,

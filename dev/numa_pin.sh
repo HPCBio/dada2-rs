@@ -61,6 +61,20 @@
 # Absolute timings taken before the switch are interleave timings; compare
 # against them with NUMA_POLICY=interleave.
 #
+# A BIND PACKS WHOLE L3 DOMAINS (#360): the threads get one CPU per core on
+# just enough whole L3 domains, not the whole node. NovaSeq's screen pass is
+# limited by memory contention, and fewer domains issuing loads at once makes
+# each load cheaper. Same job 33974, 48 threads on node 0, main loop:
+#
+#   --cpunodebind=0 (64 cores)          725 / 716 / 730 s
+#   6 full L3 domains (48 cores)        634 / 649 s            -11%
+#
+# Job 34159 swept packed thread counts: loop 701 s at 32 threads, 641-648 s
+# at 40, 598-664 s at 48, 655 s at 56, 683-697 s at 64. 48 threads sits where
+# memory saturates, which is why its screen pass has two speeds (#360).
+# Absolute timings taken before this change used the whole node; compare with
+# NUMA_CPUS=node.
+#
 # NOTE this is a *measurement* tool. Interleaving is not a speed recommendation:
 # at 64 threads it matches default placement on mean run_dada (372s vs 372s).
 # What it buys is predictability.
@@ -95,6 +109,10 @@
 #                             (NovaSeq, jobs 33967/33973). Its occasional
 #                             ~100 s faster screen pass is #360's two-speed
 #                             screen, which strict does not cause.
+#   NUMA_CPUS=l3|node       CPU side of a bind: one CPU per core on just
+#                             enough whole L3 domains (l3, the default), or
+#                             --cpunodebind, every CPU in the node (node). l3
+#                             falls back to node when lscpu gives no L3 ids.
 #   NUMA_PIN=0              legacy alias for NUMA_POLICY=none
 #
 # After numa_pin_init, NUMA_RESOLVED names what was chosen: interleave,
@@ -125,6 +143,27 @@ _numa_cores_in_node() {
             BEGIN { k = split(allowed, a, ","); for (i = 1; i <= k; i++) ok[a[i]] = 1 }
             $3 == n && (k == 0 || ($1 in ok)) {print $2}' \
         | sort -u | wc -l | tr -d ' '
+}
+
+# CPUs for $1 threads in node $2, packed onto whole L3 domains: one CPU per
+# allowed physical core, domains with the most allowed cores first, taken whole
+# until they hold $1 cores. Comma-separated; empty if lscpu gives no L3 ids or
+# the node has too few allowed cores.
+_numa_l3_cpus() {
+    command -v lscpu >/dev/null 2>&1 || return 0
+    local allowed
+    allowed="$(_numa_allowed_cpus | paste -sd, -)"
+    lscpu -p=CPU,CORE,NODE,CACHE 2>/dev/null \
+        | grep -v '^#' \
+        | awk -F, -v n="$2" -v allowed="$allowed" '
+            BEGIN { k = split(allowed, a, ","); for (i = 1; i <= k; i++) ok[a[i]] = 1 }
+            $3 == n && (k == 0 || ($1 in ok)) && !seen[$2]++ {
+                if ($NF == "" || NF < 5) bad = 1
+                cpus[$NF] = cpus[$NF] (cpus[$NF] == "" ? "" : ",") $1; cnt[$NF]++
+            }
+            END { if (!bad) for (d in cnt) print cnt[d], d, cpus[d] }' \
+        | sort -k1,1nr -k2,2n \
+        | awk -v t="$1" '{ out = out (out == "" ? "" : ",") $3; got += $1; if (got >= t) { print out; exit } }'
 }
 
 # Whether auto may bind $1 threads to node $2: they must fit in the node's
@@ -168,6 +207,7 @@ numa_pin_init() {
     local policy="${NUMA_POLICY:-auto}"
     local node="${NUMA_NODE:-0}"
     local mem="${NUMA_MEM:-}"
+    local cpus_mode="${NUMA_CPUS:-l3}"
     NUMA_PREFIX=""
     NUMA_PREFIX_ARGS=()
     NUMA_RESOLVED="none"
@@ -226,9 +266,26 @@ numa_pin_init() {
                 echo "[numa]   Use NUMA_POLICY=interleave (no core restriction), or --threads <= $cores." >&2
                 return 0
             fi
+            local cpu_arg="--cpunodebind=$node" list=""
+            case "$cpus_mode" in
+                l3)
+                    [ "$threads" -gt 0 ] 2>/dev/null && list="$(_numa_l3_cpus "$threads" "$node")"
+                    if [ -n "$list" ]; then
+                        cpu_arg="--physcpubind=$list"
+                        echo "[numa] $threads threads packed onto whole L3 domains of node $node" >&2
+                    else
+                        echo "[numa] no L3 layout or thread count — binding to all of node $node" >&2
+                    fi
+                    ;;
+                node) ;;
+                *)
+                    echo "[numa] unknown NUMA_CPUS=$cpus_mode (expected l3|node) — default placement" >&2
+                    return 0
+                    ;;
+            esac
             case "${mem:-strict}" in
-                strict) candidate=(numactl "--cpunodebind=$node" "--membind=$node") ;;
-                preferred) candidate=(numactl "--cpunodebind=$node" "--preferred=$node") ;;
+                strict) candidate=(numactl "$cpu_arg" "--membind=$node") ;;
+                preferred) candidate=(numactl "$cpu_arg" "--preferred=$node") ;;
                 *)
                     echo "[numa] unknown NUMA_MEM=$mem (expected strict|preferred) — default placement" >&2
                     return 0

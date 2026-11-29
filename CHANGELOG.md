@@ -85,7 +85,10 @@ minor versions may carry breaking changes).
   32% faster bound (#360). Cores are now counted within the job's cpuset.
   `NUMA_POLICY=interleave` restores the old default. A bind uses strict
   `--membind`; `NUMA_MEM=preferred` gives `--preferred`, which spills to
-  another node instead of failing when the bound one is full.
+  another node instead of failing when the bound one is full. A bind packs
+  the threads onto just enough whole L3 domains (#360): NovaSeq's loop ran
+  11% faster at 48 threads than with the whole node. `NUMA_CPUS=node` gives
+  the whole node.
 - The shuffle's reconcile skips work that cannot change a raw's best
   cluster (#358): pass A2 no longer walks clusters whose reads fell, and a
   raw whose fallen incumbent still beats a carried bound on its runner-up
