@@ -27,7 +27,9 @@ use crate::error::{
     BirthSubRecord, ClusterStats, birth_sub_records, cluster_quality, cluster_stats,
     transition_counts,
 };
-use crate::kmers::{KMER_SIZE_MAX, KMER_SIZE_MIN, assign_kmer_order, raw_assign_kmers};
+use crate::kmers::{
+    KMER_SIZE_MAX, KMER_SIZE_MIN, assign_kmer_order, assign_kmers_packed, raw_assign_kmers,
+};
 use crate::metrics::{MeasureLevel, RawCounters, RunMetrics, RunShape};
 use crate::minimizers::{self, MINIMIZER_K_MAX, MINIMIZER_K_MIN, MINIMIZER_W_MAX, MINIMIZER_W_MIN};
 use crate::misc::nt_encode;
@@ -598,11 +600,7 @@ pub fn dada_uniques_cached(
 
             if params.align.use_kmers {
                 match params.align.screen_backend {
-                    ScreenBackend::Kmer => {
-                        for raw in &mut raws {
-                            raw_assign_kmers(raw, k);
-                        }
-                    }
+                    ScreenBackend::Kmer => assign_kmers_packed(&mut raws, k),
                     ScreenBackend::Minimizer => {
                         let (mk, mw) = (params.align.minimizer_k, params.align.minimizer_w);
                         for raw in &mut raws {

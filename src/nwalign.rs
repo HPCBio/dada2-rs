@@ -2178,14 +2178,16 @@ fn screen_pass(
                         // #295: the bitmap bound rejects most far pairs without
                         // reading the count vectors. It never rejects a pair
                         // the full screen passes. Skipped under the audit,
-                        // which records both backends' verdicts.
-                        (Some(_), Some(_))
-                            if !p.screen_audit
-                                && matches!(
-                                    (&raw1.kmer_bound, &raw2.kmer_bound),
-                                    (Some(b1), Some(b2))
-                                        if b1.rejects(b2, raw1.len(), raw2.len(), k, p.kdist_cutoff)
-                                ) =>
+                        // which records both backends' verdicts. Tested before
+                        // `kmer8` is read: a bound exists only beside a dense
+                        // `kmer8`, and a rejected pair then reads nothing from
+                        // `Raw` beyond its first cache line (#366).
+                        _ if !p.screen_audit
+                            && matches!(
+                                (&raw1.kmer_bound, &raw2.kmer_bound),
+                                (Some(b1), Some(b2))
+                                    if b1.rejects(b2, raw1.len(), raw2.len(), k, p.kdist_cutoff)
+                            ) =>
                         {
                             f64::INFINITY
                         }

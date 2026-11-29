@@ -115,6 +115,11 @@ minor versions may carry breaking changes).
   costs `4^k / 8` bytes per unique (2 KB at k=7). `dada-pooled` at 48 threads:
   MiSeq −9%, PacBio −11%, NovaSeq −30%; NovaSeq `learn-errors` −46%.
   `DADA2RS_KMER_BOUND=0` turns it off.
+- The screen bound's bitmaps sit in one cache-aligned arena, and `Raw` keeps the
+  fields the screen reads in its first cache line, tested before `kmer8`
+  (#366). A pair the bound rejects now reads three lines instead of about four.
+  NovaSeq `dada-pooled` at 40 threads: screen pass −49%, wall −25%. Output and
+  peak RSS are unchanged.
 - Batched alignment's traceback writes each pair's substitutions directly
   instead of building two aligned strings for `al2subs` to walk (#342). The
   compare step also no longer fills substitution qualities, which nothing read
