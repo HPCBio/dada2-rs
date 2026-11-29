@@ -520,7 +520,9 @@ a 64-core domain. The harness checks the domain's CPU count and **falls back to
 `dev/numa_pin.sh`, which the shell A/B scripts source, defaults to `auto` since
 [#362](https://github.com/HPCBio/dada2-rs/issues/362): bind when the threads
 fit the job's cores in one node and use at most 3/4 of it, interleave
-otherwise. Its absolute timings from before then are interleave timings. Every
+otherwise. Its absolute timings from before then are interleave timings. A
+bind packs the threads onto whole L3 domains (#360), 11% faster than the whole
+node on NovaSeq; `NUMA_CPUS=node` restores the whole node. Every
 `--metrics-json` document records the placement it ran under in `placement`.
 
 **Where `numactl` is unavailable** — or the machine has a single domain — the run
