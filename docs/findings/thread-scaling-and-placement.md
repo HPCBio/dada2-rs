@@ -134,8 +134,44 @@ clean test is one pool bound at 48 **and** 64 — worth doing before the default
   pinning one stack and not the other would inflate every speedup by ~25%.
   Whether R DADA2 gains as much is [#155](https://github.com/HPCBio/dada2-rs/issues/155).
 - **The thread table above was measured interleaved**, so the knees may shift once
-  memory is pinned. Not yet retested.
+  memory is pinned. Retested for NovaSeq only, below.
 - User-facing guidance: [Tuning for your data](../tuning-for-your-data.md).
+
+## Inside a bound node: whole L3 domains, and fewer threads
+
+Issue [#360](https://github.com/HPCBio/dada2-rs/issues/360) chased a screen
+pass with two speeds and found that, inside a bound node, *which cores* and
+*how many* also matter. All runs: compute-5-6 (EPYC 7713, 8 cores per L3
+domain), NovaSeq `dada-pooled`, memory bound to node 0, outputs identical.
+
+| threads, cores | screen (s) | loop (s) | job |
+|---|---|---|---|
+| 48, any of the node's 64 | 436 / 423 / 441 | 725 / 716 / 730 | 33974 |
+| 48, 6 in each of 8 L3 domains | 408 / 417 / 424 | 698 / 709 / 719 | 33976 |
+| 48, 6 whole L3 domains | 349 / 368, 374 / 373 / 336 | 634 / 649, 660 / 660 / 622 | 33974, 33976 |
+| 32, 4 whole domains | 389 / 389 | 701 / 702 | 34159 |
+| 40, 5 whole domains | 355 / 348, 351 / 354 | 648 / 641, 645 / 648 | 34159, 33976 |
+| 48, 6 whole domains | 316 / 378 | 598 / 664 | 34159 |
+| 56, 7 whole domains | 367 / 369 | 655 / 657 | 34159 |
+| 64, the whole node | 409 / 394 | 697 / 683 | 34159 |
+
+- **Same traffic, different cost.** Every arm makes the same ~80e9 demand
+  fills from DRAM. Total cycles grow slowly to 40 threads (50.7e12 at 32,
+  56e12 at 40), then steeply (79e12 at 56, 97e12 at 64): past ~40 threads the
+  screen pass is limited by memory contention, and each load costs more.
+- **Whole L3 domains beat the whole node.** Packing 48 threads onto 6 domains
+  was 11% faster over the loop than leaving them the node, in one job. Fewer
+  domains issuing loads at once is cheaper.
+- **48 threads sits on the knee.** Its screen pass is either ~316 s, on the
+  trend of 32 and 40 threads, or ~375 s, congested. Which one a run gets is
+  not under our control; this is #360's two-speed screen.
+- **40 packed threads are the most consistent:** four runs between 348 and
+  355 s, on fewer cores than 48.
+
+`dev/numa_pin.sh` now packs a bind onto whole L3 domains. This is one pool on
+one CPU; the knee moves with the screen's bytes per pair
+([#366](https://github.com/HPCBio/dada2-rs/issues/366)) and with memory
+channels per domain.
 
 ## Instrument errors, and what each cost
 
