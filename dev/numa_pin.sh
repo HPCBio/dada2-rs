@@ -72,6 +72,8 @@
 # Job 34159 swept packed thread counts: loop 701 s at 32 threads, 641-648 s
 # at 40, 598-664 s at 48, 655 s at 56, 683-697 s at 64. 48 threads sits where
 # memory saturates, which is why its screen pass has two speeds (#360).
+# After #366 (job 34183) the knee is gone: loop 509 s at 32, 473 s at 40,
+# 460 s at 48, 457 s at 56, 461 s at 64, repeat runs within 0.2%.
 # Absolute timings taken before this change used the whole node; compare with
 # NUMA_CPUS=node.
 #

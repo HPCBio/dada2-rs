@@ -157,20 +157,19 @@ instead — binding a domain-sized-plus thread count onto one domain makes thing
 worse, which is how our own benchmarking guidance came to recommend interleaving
 in the first place.
 
-**Fewer, packed cores can be faster.** On an AMD EPYC node with 8 cores per L3
-domain, NovaSeq `dada-pooled` ran its main loop in ~645 s on 40 threads packed
-onto 5 whole L3 domains, against ~710 s on 48 threads spread over all 8 and
-~690 s on all 64 cores. Past ~40 threads its k-mer screen is limited by memory
-contention. To pack, list one CPU per core from whole domains (`lscpu -e`
-shows each CPU's L3 id):
+**Pack threads onto whole L3 domains.** On an AMD EPYC node with 8 cores per L3
+domain, NovaSeq `dada-pooled` at 48 threads ran its main loop 11% faster on 6
+whole L3 domains than spread over the node's 64 cores. To pack, list one CPU
+per core from whole domains (`lscpu -e` shows each CPU's L3 id):
 
 ```bash
-numactl --physcpubind=0-39 --membind=0 dada2-rs dada-pooled --threads 40 ...
+numactl --physcpubind=0-47 --membind=0 dada2-rs dada-pooled --threads 48 ...
 ```
 
-This is one pool on one CPU; where the knee falls depends on your data and
-machine. Details:
-[Thread scaling and memory placement](findings/thread-scaling-and-placement.md#inside-a-bound-node-whole-l3-domains-and-fewer-threads).
+Up to v0.5.0 the k-mer screen also slowed down past ~40 threads, so fewer
+packed threads could be faster. Since #366 it no longer does: packed, the loop is
+fastest at 48–56 threads on that pool and about as fast at 64. Details:
+[Thread scaling and memory placement](findings/thread-scaling-and-placement.md#inside-a-bound-node-whole-l3-domains).
 
 ## What we have not tested
 

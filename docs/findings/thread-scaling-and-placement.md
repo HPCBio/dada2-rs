@@ -137,7 +137,7 @@ clean test is one pool bound at 48 **and** 64 — worth doing before the default
   memory is pinned. Retested for NovaSeq only, below.
 - User-facing guidance: [Tuning for your data](../tuning-for-your-data.md).
 
-## Inside a bound node: whole L3 domains, and fewer threads
+## Inside a bound node: whole L3 domains
 
 Issue [#360](https://github.com/HPCBio/dada2-rs/issues/360) chased a screen
 pass with two speeds and found that, inside a bound node, *which cores* and
@@ -162,16 +162,42 @@ domain), NovaSeq `dada-pooled`, memory bound to node 0, outputs identical.
 - **Whole L3 domains beat the whole node.** Packing 48 threads onto 6 domains
   was 11% faster over the loop than leaving them the node, in one job. Fewer
   domains issuing loads at once is cheaper.
-- **48 threads sits on the knee.** Its screen pass is either ~316 s, on the
-  trend of 32 and 40 threads, or ~375 s, congested. Which one a run gets is
-  not under our control; this is #360's two-speed screen.
-- **40 packed threads are the most consistent:** four runs between 348 and
+- **48 threads sat on the knee.** Its screen pass was either ~316 s, on the
+  trend of 32 and 40 threads, or ~375 s, congested. Which one a run got was
+  not under our control; this was #360's two-speed screen.
+- **40 packed threads were the most consistent:** four runs between 348 and
   355 s, on fewer cores than 48.
 
-`dev/numa_pin.sh` now packs a bind onto whole L3 domains. This is one pool on
-one CPU; the knee moves with the screen's bytes per pair
-([#366](https://github.com/HPCBio/dada2-rs/issues/366)) and with memory
-channels per domain.
+`dev/numa_pin.sh` packs a bind onto whole L3 domains.
+
+### After #366: the knee is gone
+
+[#366](https://github.com/HPCBio/dada2-rs/issues/366) (PR #369) cut the bytes a
+rejected pair reads, from about four scattered cache lines to three read in
+order ([details](screen-bitmap-bound.md#laying-the-bound-out-for-the-memory-system-366)).
+The same packed sweep on `main` af77e26 (job 34183), outputs identical to each
+other and to job 34159:
+
+| threads (whole domains) | screen (s) | loop (s) | cycles (e12) | demand DRAM fills (e9) |
+|---|---|---|---|---|
+| 32 (4) | 197 / 196 | 509 / 509 | 32.0 / 32.1 | 13.9 / 13.8 |
+| 40 (5) | 179 / 179 | 473 / 472 | 35.3 / 35.3 | 15.7 / 15.6 |
+| 48 (6) | 171 / 171 | 460 / 460 | 39.8 / 39.7 | 17.5 / 17.4 |
+| 56 (7) | 167 / 167 | 458 / 457 | 45.5 / 45.4 | 19.1 / 19.0 |
+| 64 (8) | 167 / 167 | 462 / 461 | 50.9 / 50.8 | 20.5 / 20.5 |
+
+- **No knee, one speed.** The screen gets faster up to 56 threads and stays
+  there; repeat runs agree within 0.2%. Against 34159 it is 49% faster at 32
+  threads and 58% at 64.
+- **Still bounded by memory, mildly.** Doubling threads from 32 to 64 speeds
+  the screen up 15%. Demand fills grow by about 1e9 per domain added, as if
+  each L3 domain streams its own copy of the bitmap arena.
+- **The rest of the loop sets the best count now.** The screen is 37% of the
+  loop at 48 threads; the other ~230 s stops improving past 48. For this pool
+  the loop is fastest at 48–56 threads.
+
+This is one pool on one CPU. Whole-domain packing was measured before #366
+and not re-checked since.
 
 ## Instrument errors, and what each cost
 
