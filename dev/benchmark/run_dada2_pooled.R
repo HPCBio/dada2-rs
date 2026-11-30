@@ -24,7 +24,8 @@
 # Usage (key=value args, all but platform/input/outdir optional):
 #   Rscript run_dada2_pooled.R platform=illumina input=/path/raw outdir=/path/out \
 #       threads=1 nbases=1e8 fwd_pattern='_R1' rev_pattern='_R2' \
-#       trunc_len=240,160 max_ee=2,2 trunc_q=2 max_n=0
+#       trunc_len=240,160 max_ee=2,2 trunc_q=2 max_n=0 [prefiltered=true]
+#       [binned_quals=2,11,25,37]
 #
 #   Rscript run_dada2_pooled.R platform=pacbio input=/path/raw outdir=/path/out \
 #       threads=1 nbases=1e8 min_len=1000 max_len=1600 max_ee=2 trunc_q=0 \
@@ -70,6 +71,14 @@ dada_input <- function(filts) {
   if (identical(r_derep_mode, "objects")) derepFastq(filts) else filts
 }
 
+# prefiltered=true: the inputs are already filtered (Illumina); no filter step.
+prefiltered <- identical(tolower(getv("prefiltered", "false")), "true")
+# binned_quals=a,b,c: makeBinnedQualErrfun on those anchors instead of loessErrfun.
+binned_quals <- getnv("binned_quals", NULL)
+errfun <- if (is.null(binned_quals)) loessErrfun else makeBinnedQualErrfun(binned_quals)
+if (!is.null(binned_quals))
+  cat(sprintf("errfun: binned-qual, anchors %s\n", paste(binned_quals, collapse = ",")))
+
 filt_dir <- file.path(outdir, "filtered_R")
 dir.create(filt_dir, showWarnings = FALSE, recursive = TRUE)
 
@@ -102,16 +111,22 @@ if (platform == "illumina") {
   sample.names <- sapply(strsplit(basename(fnFs), fwd_pat, fixed = TRUE), `[`, 1)
   cat(sprintf("illumina: %d paired samples\n", length(fnFs)))
 
-  filtFs <- file.path(filt_dir, paste0(sample.names, "_F_filt.fastq.gz"))
-  filtRs <- file.path(filt_dir, paste0(sample.names, "_R_filt.fastq.gz"))
+  if (prefiltered) {
+    filtFs <- fnFs; filtRs <- fnRs
+  } else {
+    filtFs <- file.path(filt_dir, paste0(sample.names, "_F_filt.fastq.gz"))
+    filtRs <- file.path(filt_dir, paste0(sample.names, "_R_filt.fastq.gz"))
 
-  timed("filter", filterAndTrim(fnFs, filtFs, fnRs, filtRs,
-                                truncLen = trunc_len, maxN = max_n, maxEE = max_ee,
-                                truncQ = trunc_q, rm.phix = FALSE,
-                                compress = TRUE, multithread = multithread))
+    timed("filter", filterAndTrim(fnFs, filtFs, fnRs, filtRs,
+                                  truncLen = trunc_len, maxN = max_n, maxEE = max_ee,
+                                  truncQ = trunc_q, rm.phix = FALSE,
+                                  compress = TRUE, multithread = multithread))
+  }
 
-  errF <- timed("learn_fwd", learnErrors(filtFs, nbases = nbases, multithread = multithread))
-  errR <- timed("learn_rev", learnErrors(filtRs, nbases = nbases, multithread = multithread))
+  errF <- timed("learn_fwd", learnErrors(filtFs, nbases = nbases, errorEstimationFunction = errfun,
+                                         multithread = multithread))
+  errR <- timed("learn_rev", learnErrors(filtRs, nbases = nbases, errorEstimationFunction = errfun,
+                                         multithread = multithread))
 
   ddF <- timed("dada_fwd", dada(dada_input(filtFs), err = errF, pool = pool_flag,
                                 PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
