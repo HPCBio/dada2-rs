@@ -488,11 +488,10 @@ def numa_init(policy, threads):
         NUMA_PREFIX = ["numactl", "--interleave=all"]
         NUMA_EFFECTIVE = "interleave"
     elif policy == "bind":
-        # Binding is only the faster policy while the thread count FITS inside a
-        # domain. At or above a domain's core count it saturates that domain's
-        # controllers and loses to interleaving — which is how dev/numa_pin.sh
-        # came to recommend the opposite, from a 64-thread measurement on a
-        # 64-core domain. Warn rather than silently choose for the operator.
+        # Binding needs the thread count to fit inside a domain. Since #369 it
+        # wins even at a full domain on NovaSeq (64 of 64 cores: 512 s bound,
+        # 689 s interleaved, job 34194); before, #127 measured a 5% loss there.
+        # Past a domain it cannot be honoured: warn and interleave.
         cores = re.findall(r"^node \d+ cpus:(.*)$", hw, re.M)
         per_domain = len(cores[0].split()) if cores else 0
         if per_domain and threads > per_domain:
@@ -504,10 +503,6 @@ def numa_init(policy, threads):
         else:
             NUMA_PREFIX = ["numactl", "--cpunodebind=0", "--membind=0"]
             NUMA_EFFECTIVE = "bind"
-            if per_domain and threads > per_domain * 0.9:
-                print(f"  [numa] note: {threads} threads nearly fills a "
-                      f"{per_domain}-CPU domain; the binding advantage shrinks as "
-                      "the domain saturates.", file=sys.stderr)
     print(f"  [numa] policy={NUMA_EFFECTIVE} ({' '.join(NUMA_PREFIX)}) "
           "— applied to BOTH stacks", file=sys.stderr)
 

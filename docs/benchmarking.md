@@ -511,18 +511,18 @@ question, and it is answerable only with both arms treated alike.
 | `interleave` | pages round-robin across domains | most reproducible; see `dev/numa_pin.sh` |
 | `bind` | CPUs *and* memory on one domain | fastest **when the thread count fits inside a domain** |
 
-`bind` is not universally better: at or above a domain's core count it saturates
-that domain's controllers and loses to interleaving, which is how
-`dev/numa_pin.sh` came to recommend the opposite from a 64-thread measurement on
-a 64-core domain. The harness checks the domain's CPU count and **falls back to
-`interleave` with a warning** rather than honouring a request that cannot help.
+`bind` needs the threads to fit one domain. Before #369 it also lost to
+interleaving at a full domain (64 of 64 cores, #127), which is how
+`dev/numa_pin.sh` once recommended interleaving; since #369 it wins there too
+on NovaSeq (job 34194). Past a domain's CPU count the harness **falls back to
+`interleave` with a warning** rather than honouring a request it cannot.
 
 `dev/numa_pin.sh`, which the shell A/B scripts source, defaults to `auto` since
 [#362](https://github.com/HPCBio/dada2-rs/issues/362): bind when the threads
-fit the job's cores in one node and use at most 3/4 of it, interleave
-otherwise. Its absolute timings from before then are interleave timings. A
-bind packs the threads onto whole L3 domains (#360), 11% faster than the whole
-node on NovaSeq; `NUMA_CPUS=node` restores the whole node. Every
+fit the job's cores in one node, interleave otherwise. Its absolute timings
+from before then are interleave timings. A bind packs the threads onto whole
+L3 domains (#360); since #369 that is within 0.5% of the whole node, and
+`NUMA_CPUS=node` restores the whole node. Every
 `--metrics-json` document records the placement it ran under in `placement`.
 
 **Where `numactl` is unavailable** — or the machine has a single domain — the run

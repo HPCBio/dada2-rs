@@ -50,9 +50,10 @@
 # both arms always share the policy. See docs/tuning-for-your-data.md.
 #
 # DEFAULT IS NOW auto (#362): bind when the thread count fits in one node's
-# allowed physical cores with a quarter of the node to spare, interleave
-# otherwise (48 of 64 cores binds; 64 of 64, the losing case above, does not). #360 measured the size and the
-# reproducibility that kept the default at interleave. NovaSeq dada-pooled, 48
+# allowed physical cores, interleave otherwise. Until job 34194 auto also kept
+# a quarter of the node free, for #127's 64-of-64 loss above; after #369 that
+# loss is gone (see below). #360 measured the size and the reproducibility that
+# kept the default at interleave. NovaSeq dada-pooled, 48
 # threads, compute-5-6, job 33963, main loop (2 reps each):
 #
 #   --interleave=all                  983 / 968 s   (reps 1.5% apart)
@@ -77,6 +78,20 @@
 # Absolute timings taken before this change used the whole node; compare with
 # NUMA_CPUS=node.
 #
+# After #369, job 34194 re-measured the placements (af77e26, 2 reps each):
+#
+#   NovaSeq wall (s)        48 threads   64 threads
+#   --interleave=all          700          689
+#   whole L3 domains          514          512        -27% / -26%
+#   --cpunodebind=0           516           --
+#
+# Binding now wins at 64 of 64 cores too, so auto no longer keeps a quarter of
+# the node free. Whole L3 domains and the whole node are within 0.5%: the
+# packing gain was the screen's knee. l3 stays the default because it costs
+# nothing and matches timings since #368. PacBio 95 (1 rep) is neutral on wall
+# (182 s bound and interleaved at 48): its loop is 12% slower bound, the rest
+# 14% faster.
+#
 # NOTE this is a *measurement* tool. Interleaving is not a speed recommendation:
 # at 64 threads it matches default placement on mean run_dada (372s vs 372s).
 # What it buys is predictability.
@@ -93,8 +108,7 @@
 #
 # Env overrides:
 #   NUMA_POLICY=auto        (default) bind if the threads fit one node's allowed
-#                             physical cores and use at most 3/4 of the node,
-#                             else interleave. The node is the
+#                             physical cores, else interleave. The node is the
 #                             one with the most allowed cores, then the most
 #                             free memory; NUMA_NODE overrides if it fits.
 #   NUMA_POLICY=interleave  numactl --interleave=all — the default until #362,
@@ -132,13 +146,12 @@ _numa_allowed_cpus() {
 
 # Physical cores in NUMA node $1 that this process may use — distinct core
 # ids, so SMT siblings are not double counted, and only CPUs in the cpuset, so
-# a Slurm job that owns part of a socket is not credited with all of it. With
-# $2 = all, every core in the node, cpuset or not. Empty if the topology
-# cannot be read.
+# a Slurm job that owns part of a socket is not credited with all of it. Empty
+# if the topology cannot be read.
 _numa_cores_in_node() {
     command -v lscpu >/dev/null 2>&1 || return 0
-    local allowed=""
-    [ "${2:-}" = all ] || allowed="$(_numa_allowed_cpus | paste -sd, -)"
+    local allowed
+    allowed="$(_numa_allowed_cpus | paste -sd, -)"
     lscpu -p=CPU,CORE,NODE 2>/dev/null \
         | grep -v '^#' \
         | awk -F, -v n="$1" -v allowed="$allowed" '
@@ -169,16 +182,14 @@ _numa_l3_cpus() {
 }
 
 # Whether auto may bind $1 threads to node $2: they must fit in the node's
-# allowed cores AND leave a quarter of the whole node's cores free. Binding wins
-# with headroom and loses at a full domain, where one node's memory controllers
-# feed every thread: 48 of 64 cores bound was 25-32% faster than interleave
-# (#152, #360), 64 of 64 was 5% slower (#127). Between the two is unmeasured.
+# allowed cores. On NovaSeq after #369 binding was 27% faster than interleave
+# at 48 of 64 cores and 26% at 64 of 64 (job 34194); the 64-of-64 loss of #127
+# predates it.
 _numa_auto_fits() {
-    local threads="$1" node="$2" allowed total
+    local threads="$1" node="$2" allowed
     allowed="$(_numa_cores_in_node "$node")"
-    total="$(_numa_cores_in_node "$node" all)"
-    [ -n "$allowed" ] && [ -n "$total" ] || return 1
-    [ "$threads" -le "$allowed" ] && [ $((threads * 4)) -le $((total * 3)) ]
+    [ -n "$allowed" ] || return 1
+    [ "$threads" -le "$allowed" ]
 }
 
 # The node auto binds to for $1 threads, or nothing if none qualifies:
@@ -239,11 +250,11 @@ numa_pin_init() {
         local picked=""
         [ "$threads" -gt 0 ] 2>/dev/null && picked="$(_numa_pick_node "$threads")"
         if [ -n "$picked" ]; then
-            echo "[numa] auto: $threads threads fit in node $picked with headroom — binding" >&2
+            echo "[numa] auto: $threads threads fit in node $picked — binding" >&2
             policy="bind" node="$picked"
         else
             if [ "$threads" -gt 0 ] 2>/dev/null; then
-                echo "[numa] auto: $threads threads do not fit in 3/4 of any one node — interleaving" >&2
+                echo "[numa] auto: $threads threads do not fit in any one node — interleaving" >&2
             else
                 echo "[numa] auto: thread count not given — interleaving" >&2
             fi

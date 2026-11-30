@@ -151,32 +151,28 @@ Three things this measurement showed that are worth knowing:
    they do not. It is distance to memory, not throughput to it.
 
 **The thread count must fit inside one domain.** Our node has 64 cores per
-domain, so 48 works and 96 cannot be bound this way. `numactl --hardware` shows
+domain, so up to 64 works and 96 cannot be bound this way. `numactl --hardware` shows
 your layout. If your threads do not fit a domain, use `--interleave=all`
 instead — binding a domain-sized-plus thread count onto one domain makes things
 worse, which is how our own benchmarking guidance came to recommend interleaving
 in the first place.
 
-**Pack threads onto whole L3 domains.** On an AMD EPYC node with 8 cores per L3
-domain, NovaSeq `dada-pooled` at 48 threads ran its main loop 11% faster on 6
-whole L3 domains than spread over the node's 64 cores. To pack, list one CPU
-per core from whole domains (`lscpu -e` shows each CPU's L3 id):
-
-```bash
-numactl --physcpubind=0-47 --membind=0 dada2-rs dada-pooled --threads 48 ...
-```
-
-Up to v0.5.0 the k-mer screen also slowed down past ~40 threads, so fewer
-packed threads could be faster. Since #366 it no longer does: packed, the loop is
-fastest at 48–56 threads on that pool and about as fast at 64. Details:
-[Thread scaling and memory placement](findings/thread-scaling-and-placement.md#inside-a-bound-node-whole-l3-domains).
+**A whole domain is fine now.** Up to v0.5.0, NovaSeq `dada-pooled` ran 11%
+faster on 48 cores packed into whole L3 domains than on a 64-core node, and
+binding all 64 cores lost to interleaving. Since #369 neither holds: whole L3
+domains and the whole node are within 0.5%, and binding all 64 cores is 26%
+faster than interleaving. On that pool the loop is fastest at 48–56 threads and
+about as fast at 64. On PacBio HiFi, binding gave no wall-clock gain in the one
+run we have. Details:
+[Thread scaling and memory placement](findings/thread-scaling-and-placement.md#after-369-bind-against-interleave-re-measured).
 
 ## What we have not tested
 
 - **Binned-quality data at scale** beyond the pools above (see
   [Binned quality scores](findings/binned-quality.md)).
 - **Thread scaling under NUMA binding** — the thread table was measured
-  interleaved, so the knees may shift once memory is pinned.
+  interleaved, so the knees may shift once memory is pinned. Re-measured for
+  NovaSeq only.
 - **Anything but x86-64 servers.** No Apple silicon, no ARM server parts, no
   single-domain workstations, where none of the NUMA section applies.
 - **`dada` and `dada-pseudo`** — everything here is `dada-pooled`, which is the

@@ -126,7 +126,7 @@ clean test is one pool bound at 48 **and** 64 — worth doing before the default
   unmeasured. But "interleave beats bind" is no longer safe as a general claim.
   *Changed later in [#362](https://github.com/HPCBio/dada2-rs/issues/362):* bound
   NovaSeq reps differed by 2.9%, and the helper now binds by default when the
-  threads use at most 3/4 of a node.
+  threads fit a node (at most 3/4 of it until job 34194, below).
 - **Published absolute numbers are conservative.** Everything in
   [Results](../results.md) was gathered interleaved at sub-domain thread counts.
   A/B *deltas* are unaffected — both arms always shared the policy.
@@ -196,8 +196,31 @@ other and to job 34159:
   loop at 48 threads; the other ~230 s stops improving past 48. For this pool
   the loop is fastest at 48–56 threads.
 
-This is one pool on one CPU. Whole-domain packing was measured before #366
-and not re-checked since.
+This is one pool on one CPU.
+
+### After #369: bind against interleave, re-measured
+
+Job 34194 (`main` af77e26) compared the placements at 48 and 64 threads, 2
+reps each on NovaSeq and 1 on PacBio 95 (`--band 32 --kmer-size 7`). Outputs
+were identical across every arm. Wall seconds:
+
+| placement | NovaSeq 48 | NovaSeq 64 | PacBio 48 | PacBio 64 |
+|---|---|---|---|---|
+| `--interleave=all`, threads unpinned | 700 | 689 | 182 | 170 |
+| whole L3 domains, `--membind=0` | 514 | 512 | 182 | 174 |
+| `--cpunodebind=0 --membind=0` | 516 | — | 181 | — |
+
+- **Binding still pays on NovaSeq:** −27% at 48 threads, against −32% before
+  #369. Bound runs take 24% fewer cycles for the same instructions;
+  interleaved, 57% of DRAM demand fills are remote.
+- **It now wins at 64 of 64 cores too** (−26%), where #127 measured a 5% loss.
+  `dev/numa_pin.sh` therefore binds whenever the threads fit a node.
+- **Whole L3 domains no longer beat the whole node:** 514 against 516 s. The
+  11% above came from the knee that #369 removed.
+- **PacBio is neutral on wall.** Bound, its loop is 12% slower (align 66
+  against 56 s at 48 threads) and the rest of the run 14% faster. The
+  interleaved arm also spreads threads over both sockets, so this run cannot
+  separate memory policy from CPU spread on PacBio's align pass.
 
 ## Instrument errors, and what each cost
 

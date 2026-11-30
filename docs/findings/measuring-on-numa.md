@@ -185,8 +185,7 @@ cannot actually be applied (containers, restricted cpusets).
 
 ```bash
 NUMA_POLICY=auto         # default since #362: bind when the threads fit the
-                         #   job's cores in one node and use at most 3/4 of
-                         #   it, else interleave
+                         #   job's cores in one node, else interleave
 NUMA_POLICY=interleave   # numactl --interleave=all; the default before #362
 NUMA_POLICY=bind         # --cpunodebind=N --membind=N; refuses to oversubscribe
 NUMA_POLICY=none         # default first-touch — for comparing against results
@@ -199,9 +198,9 @@ NUMA_CPUS=node           # --cpunodebind=N instead of whole L3 domains
 
 A bind packs the threads onto just enough whole L3 domains, one CPU per core
 (#360): NovaSeq's loop ran 11% faster on 6 whole domains than on all of node 0
-at 48 threads. See [Thread scaling and memory
+at 48 threads. After #369 the two are within 0.5% (job 34194), so packing no
+longer changes timings. See [Thread scaling and memory
 placement](thread-scaling-and-placement.md#inside-a-bound-node-whole-l3-domains).
-Timings taken before then used the whole node; compare under `NUMA_CPUS=node`.
 
 The default changed once binding's reproducibility was measured: in #360's
 job 33963 two bound NovaSeq reps differed by 2.9%, against 1.5% interleaved,
@@ -213,8 +212,10 @@ the target domain**: binding restricts CPUs as well as memory, so a thread count
 sized for the whole node silently becomes SMT contention that reads as a
 regression in whatever is under test. That is not hypothetical — a 128-thread
 run into a 64-core domain did exactly this, and only the `cpu allocation` line
-in `--verbose` caught it. `auto` binds only within the job's allowed cores and
-never past 3/4 of a node, where #127's 64-thread loss sits.
+in `--verbose` caught it. `auto` binds only within the job's allowed cores.
+Until job 34194 it also stopped at 3/4 of a node, where #127's 64-thread loss
+sat; after #369 binding wins at 64 of 64 cores too (512 s against 689 s
+interleaved on NovaSeq).
 
 ## What this dictates
 
