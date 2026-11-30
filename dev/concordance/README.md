@@ -118,13 +118,21 @@ Rscript write_reference.R pacbio data/pacbio reference/pacbio_seqtab_nochim.csv 
 The pseudo references are under [Regenerating the pseudo
 reference](#regenerating-the-pseudo-reference).
 
-**Full-scale references** (MiSeq 362, NovaSeq ITS2 30, PacBio 95) are too large
-to commit and live on the cluster under `data/r-references/`: the original
-host-R 4.5.1 copies at the top level, and one subfolder per image tag
-(`tada-r4.6.2-dada2-1.42.0/`) holding each reference with its provenance,
-training manifest and `sample_order.txt`. All three regenerated in the image
-match the host-R copies exactly: identical error models (0 `trans` cells
-differ) and 0 differing cells in every table (#370).
+**Full-scale references** (MiSeq 362, NovaSeq ITS2 30, PacBio 95, NovaSeq 16S
+30) are too large to commit and live on the cluster under `data/r-references/`:
+the original host-R 4.5.1 copies at the top level, and one subfolder per image
+tag (`tada-r4.6.2-dada2-1.42.0/`) holding each reference with its provenance,
+training manifest and `sample_order.txt`. MiSeq, ITS2, PacBio and the
+binned-qual NovaSeq 16S reference regenerated in the image match the host-R
+copies exactly: 0 `trans` cells differ and 0 differing cells in every table
+(#370, #371).
+
+The LOESS fit is not bit-portable: `err_out` differs by up to 2.2e-16 between
+host R and the image. Usually nothing downstream moves. On the NovaSeq 16S
+LOESS arm, though, the difference flipped a self-consistency call: 78 `errF`
+`trans` cells, 39 reads and 4 ASVs moved. That arm is informational, since
+binned-quality data needs the binned-qual errfun. This is also why references
+are never mixed across images.
 
 > **Parameters must match.** `write_reference.R` and the `run_*.sh` scripts use
 > the same truncation/filter/error settings and `pool=FALSE`. If you change one,
