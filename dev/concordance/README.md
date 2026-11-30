@@ -119,10 +119,12 @@ The pseudo references are under [Regenerating the pseudo
 reference](#regenerating-the-pseudo-reference).
 
 **Full-scale references** (MiSeq 362, NovaSeq ITS2 30, PacBio 95) are too large
-to commit and live on the cluster with their training manifests and input
-orders. The MiSeq reference regenerated in the image matched the host-R 4.5.1
-one exactly: identical error models (0 `trans` cells differ) and 0 of 75,825
-post-chimera cells differ (#370).
+to commit and live on the cluster under `data/r-references/`: the original
+host-R 4.5.1 copies at the top level, and one subfolder per image tag
+(`tada-r4.6.2-dada2-1.42.0/`) holding each reference with its provenance,
+training manifest and `sample_order.txt`. All three regenerated in the image
+match the host-R copies exactly: identical error models (0 `trans` cells
+differ) and 0 differing cells in every table (#370).
 
 > **Parameters must match.** `write_reference.R` and the `run_*.sh` scripts use
 > the same truncation/filter/error settings and `pool=FALSE`. If you change one,
