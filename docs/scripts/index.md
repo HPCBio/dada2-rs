@@ -84,6 +84,10 @@ from there or copy them out. See
 install.packages(c("jsonlite", "ggplot2", "optparse"))
 ```
 
+The TADA R image (`ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0`) has all of these
+plus dada2, and is the environment the R references are generated in
+([`dev/concordance/README.md`](https://github.com/HPCBio/dada2-rs/blob/main/dev/concordance/README.md#generating-a-reference-in-the-r-image)).
+
 ## Conventions
 
 The four plotting scripts share an interface: they take one or more `summary`

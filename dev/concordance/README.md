@@ -24,7 +24,7 @@ breakdown labels them so.
 | `run_illumina.sh` | dada2-rs paired-end pipeline → `seqtab.nochim.json`. `POOL=pseudo` switches denoising to `dada-pseudo` and enforces a positive control (below). |
 | `run_pacbio.sh` | dada2-rs single-end PacBio pipeline → `seqtab.nochim.json` (k=5, to match R). |
 | `train_pin.sh` | Sourced by both runners. `TRAIN_SAMPLES=<manifest>` pins the error-model training set (one sample name per line, as `write_reference.R --train-samples` and `pick_training_subset.py`); the run stops if `NBASES` would truncate it. `NBASES` accepts `1e8`-style values. Defaults: Illumina 1e8, PacBio 2e8, provisional ([training-set notes](../../docs/error-model-training.md)). |
-| `write_reference.R` | Run **once** in R to produce the reference CSV. Defines the CSV schema. |
+| `write_reference.R` | Generates an R reference CSV in the R image, with a provenance file. Defines the CSV schema. |
 | `reference/` | Committed reference CSVs (you generate these). |
 | `data/pacbio/` | Committed subsampled PacBio fixture (you add this). |
 | `data/illumina_pseudo/` | 4-sample MiSeq SOP fixture for the pseudo arms — the 2-sample `illumina` fixture cannot exercise priors (see below). Two references are built from it, one per pseudo semantics. |
@@ -58,23 +58,71 @@ ACGT...,sam2,98
 `compare_to_reference.py` upper-cases sequences and compares on **total count per
 ASV** (summed across samples), which is robust to per-sample assignment noise.
 
-## What you need to generate (one-time, needs R + dada2)
+## Generating a reference in the R image
 
-The workflow runs the dada2-rs pipelines today but **skips the comparison** until
-the reference CSVs (and the PacBio fixture) are committed. To enable it:
+Every R reference is generated in one pinned image, TADA's R image
+(`ghcr.io/hpcbio/tada`, built in HPCBio/TADA#76), so a host R upgrade cannot make
+a reference stale (#370). The current tag is `r4.6.2-dada2-1.42.0` (R 4.6.2,
+Bioconductor 3.24, dada2 1.42.0), index digest
+`sha256:e7fd9fe12c50c5036e117763a14be60544143321c2a0831dc7a792c53e2a143e`.
+A new R or dada2 release means a new tag and regenerating every reference in
+it, never mixing tags.
 
-1. **Illumina reference** — on a machine with R + dada2 (fixture already committed):
-   ```bash
-   Rscript write_reference.R illumina data/illumina reference/illumina_seqtab_nochim.csv
-   ```
-   Commit `reference/illumina_seqtab_nochim.csv`.
+**Apptainer (cluster).** Compute nodes have no internet, so pull on the login
+node:
 
-2. **PacBio reference** — fixture already committed under `data/pacbio/`:
-   ```bash
-   Rscript write_reference.R pacbio data/pacbio reference/pacbio_seqtab_nochim.csv \
-       AGRGTTYGATYMTGGCTCAG RGYTACCTTGTTACGACTT
-   ```
-   Commit `reference/pacbio_seqtab_nochim.csv`.
+```bash
+apptainer pull tada.sif \
+    docker://ghcr.io/hpcbio/tada@sha256:e7fd9fe12c50c5036e117763a14be60544143321c2a0831dc7a792c53e2a143e
+apptainer exec --no-home --cleanenv --bind /home/groups \
+    --env DADA2RS_R_IMAGE=ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0@sha256:e7fd9fe1... \
+    --env R_LIBS_USER=/nonexistent,R_ENVIRON_USER=/dev/null,R_PROFILE_USER=/dev/null \
+    tada.sif Rscript dev/concordance/write_reference.R illumina <data-dir> <out.csv> ...
+```
+
+`--no-home` alone does not keep a host R library out where `/home` is bound by
+site config; the `R_*_USER` overrides do. The provenance file lists
+`.libPaths()`, which should show only `/usr/local/lib/R/...`.
+
+**Docker (local, amd64 only).**
+
+```bash
+docker run --rm -v "$PWD":/w -w /w \
+    -e DADA2RS_R_IMAGE=ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0@sha256:e7fd9fe1... \
+    ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0 \
+    Rscript dev/concordance/write_reference.R illumina data/illumina reference/illumina_seqtab_nochim.csv
+```
+
+**What a reference carries.** Next to `<stem>.csv`, `write_reference.R` writes
+`<stem>.provenance.json` (image tag and digest from `DADA2RS_R_IMAGE`, R and
+package versions, `.libPaths()`, `LC_COLLATE`, every parameter, md5 of the
+training manifest and sample order, the input order) and
+`<stem>.sessionInfo.txt`. CSV rows are in byte order, so the same reference is
+byte-identical in any locale.
+
+**Pin the input order of pooled references.** Pooled first-seen tie-breaks
+follow input order (#260), and the default `sort(list.files())` follows the
+glibc collation: the TADA image and the old el9 host put `F3D1_S189` and
+`F3D150_S216` in opposite order under the same `en_US.UTF-8`. Pass
+`--sample-order=FILE` (one sample name per line, `#` lines skipped) and keep the
+file with the reference.
+
+**Fixture references** (committed under `reference/`):
+
+```bash
+Rscript write_reference.R illumina data/illumina reference/illumina_seqtab_nochim.csv
+Rscript write_reference.R pacbio data/pacbio reference/pacbio_seqtab_nochim.csv \
+    AGRGTTYGATYMTGGCTCAG RGYTACCTTGTTACGACTT
+```
+
+The pseudo references are under [Regenerating the pseudo
+reference](#regenerating-the-pseudo-reference).
+
+**Full-scale references** (MiSeq 362, NovaSeq ITS2 30, PacBio 95) are too large
+to commit and live on the cluster with their training manifests and input
+orders. The MiSeq reference regenerated in the image matched the host-R 4.5.1
+one exactly: identical error models (0 `trans` cells differ) and 0 of 75,825
+post-chimera cells differ (#370).
 
 > **Parameters must match.** `write_reference.R` and the `run_*.sh` scripts use
 > the same truncation/filter/error settings and `pool=FALSE`. If you change one,
