@@ -27,12 +27,13 @@
 suppressPackageStartupMessages(library(dada2))
 
 args <- commandArgs(trailingOnly = TRUE)
+all_args <- args
 if (length(args) < 3) stop(paste(
   "usage: write_reference.R <illumina|pacbio> <data-dir> <out.csv>",
   "[primer_fwd primer_rev] [--pool=false|pseudo|true] [--errfun=loess|binned-qual]",
   "[--binned-quals=2,11,25,37] [--prefiltered] [--threads=N] [--nbases=N]",
   "  --pool=pseudo-fixed-err: two pseudo rounds sharing ONE error model (#221)",
-  "[--train-samples=FILE] [--save-dada]",
+  "[--train-samples=FILE] [--sample-order=FILE] [--save-dada]",
   "(--pool/--prefiltered/--train-samples/--nbases apply to BOTH platforms)"))
 platform <- args[1]; data_dir <- args[2]; out_csv <- args[3]
 
@@ -123,6 +124,25 @@ cat(sprintf("threads: %s\n", if (isTRUE(MT)) "TRUE (detectCores; NOT cgroup-awar
 # use -- nobody trains on a whole run.
 TRAIN_SAMPLES <- flag("train-samples")
 
+# --sample-order=FILE: input order, one sample name per line ('#' lines skipped),
+# every sample once.
+# Pooled first-seen tie-breaks follow input order (#260), and sort() follows
+# LC_COLLATE, which differs between glibc builds even at the same locale name
+# (el9 vs the TADA image put F3D1_S189 and F3D150_S216 in opposite order, #370).
+SAMPLE_ORDER <- flag("sample-order")
+order_index <- function(sample.names) {
+  if (is.na(SAMPLE_ORDER)) return(seq_along(sample.names))
+  want <- trimws(readLines(SAMPLE_ORDER))
+  want <- want[nzchar(want) & !startsWith(want, "#")]
+  idx <- match(want, sample.names)
+  if (anyNA(idx) || anyDuplicated(want) || length(want) != length(sample.names))
+    stop("--sample-order must list every sample in ", data_dir, " exactly once; ",
+         "unknown: ", paste(want[is.na(idx)], collapse = ", "),
+         "; missing: ", paste(setdiff(sample.names, want), collapse = ", "))
+  cat(sprintf("input order: %d samples from %s\n", length(idx), SAMPLE_ORDER))
+  idx
+}
+
 # --save-dada: also save the dada-class objects (<stem>.dd.rds, or .ddF.rds /
 # .ddR.rds). A sequence table can say a read moved between two ASVs but not
 # which read; each object's $map can (#277). $map indexes the sample's own
@@ -152,7 +172,8 @@ write_long <- function(seqtab, path) {
     sample   = rownames(seqtab)[nz[, "row"]],
     count    = as.integer(seqtab[nz]),
     stringsAsFactors = FALSE)
-  df <- df[order(df$sample, df$sequence), , drop = FALSE]
+  # radix = byte order, so the file is identical across locales and images (#370).
+  df <- df[order(df$sample, df$sequence, method = "radix"), , drop = FALSE]
   dir.create(dirname(path), showWarnings = FALSE, recursive = TRUE)
   write.csv(df, path, row.names = FALSE, quote = FALSE)
   cat(sprintf("wrote %s: %d ASVs, %d sample(s), %d rows\n",
@@ -213,6 +234,42 @@ assert_nbases_covers <- function(files, label) {
   invisible(NULL)
 }
 
+# <stem>.provenance.json + <stem>.sessionInfo.txt next to the CSV (#370), so a
+# later difference can be traced to an image or release. The image cannot see
+# its own digest: pass it in as DADA2RS_R_IMAGE=<repo>:<tag>@sha256:<digest>.
+# `samples` is the input order, which sets pooled first-seen tie-breaks (#260)
+# and follows LC_COLLATE, so the locale is recorded too.
+write_provenance <- function(out_csv, sample.names, params) {
+  stem <- sub("\\.csv$", "", out_csv)
+  image <- Sys.getenv("DADA2RS_R_IMAGE")
+  if (!nzchar(image)) warning("DADA2RS_R_IMAGE is unset; provenance will not name the image")
+  script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
+  pkgs <- c("dada2", "ShortRead", "Biostrings", "Rcpp", "RcppParallel")
+  md5 <- function(f) if (!is.na(f) && file.exists(f)) unname(tools::md5sum(f)) else NA
+  prov <- list(
+    generated = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+    image = if (nzchar(image)) image else NA,
+    apptainer_container = if (nzchar(Sys.getenv("APPTAINER_CONTAINER")))
+      Sys.getenv("APPTAINER_CONTAINER") else NA,
+    r_version = R.version.string,
+    packages = lapply(setNames(pkgs, pkgs), function(p) as.character(packageVersion(p))),
+    lib_paths = .libPaths(),
+    lc_collate = Sys.getlocale("LC_COLLATE"),
+    script = script, script_md5 = md5(script),
+    args = all_args,
+    params = c(params, list(
+      pool = pool_raw, errfun = ERRFUN, binned_quals = BINNED,
+      prefiltered = PREFILTERED, threads = if (isTRUE(MT)) "detectCores" else MT,
+      nbases = NBASES, train_samples = TRAIN_SAMPLES,
+      train_samples_md5 = md5(TRAIN_SAMPLES),
+      sample_order = SAMPLE_ORDER, sample_order_md5 = md5(SAMPLE_ORDER))),
+    samples = sample.names)
+  path <- paste0(stem, ".provenance.json")
+  jsonlite::write_json(prov, path, auto_unbox = TRUE, pretty = TRUE, na = "null", digits = NA)
+  writeLines(capture.output(sessionInfo()), paste0(stem, ".sessionInfo.txt"))
+  cat(sprintf("wrote %s and %s.sessionInfo.txt\n", path, stem))
+}
+
 save_artifacts <- function(out_csv, seqtab_pre, errs) {
   stem <- sub("\\.csv$", "", out_csv)
   for (nm in names(errs)) {
@@ -232,6 +289,8 @@ if (platform == "illumina") {
   fnRs <- sub("F\\.fastq\\.gz$", "R\\.fastq\\.gz", fnFs)
   if (length(fnFs) == 0) stop("no *F.fastq.gz in ", data_dir)
   sample.names <- sub("F\\.fastq\\.gz$", "", basename(fnFs))
+  o <- order_index(sample.names)
+  fnFs <- fnFs[o]; fnRs <- fnRs[o]; sample.names <- sample.names[o]
 
   if (PREFILTERED) {
     filtFs <- fnFs; filtRs <- fnRs
@@ -296,6 +355,8 @@ if (platform == "illumina") {
     saveRDS(ddR, paste0(stem, ".ddR.rds"))
     cat(sprintf("wrote %s.ddF.rds and .ddR.rds (dada objects)\n", stem))
   }
+  write_provenance(out_csv, sample.names, list(filter = if (PREFILTERED) NA else list(
+    trunc_len = TRUNC_LEN, max_ee = MAX_EE, trunc_q = TRUNC_Q, max_n = MAX_N)))
 
 } else if (platform == "pacbio") {
   # --- Parameters: keep in sync with run_pacbio.sh ---
@@ -315,6 +376,8 @@ if (platform == "illumina") {
   # (run it with --suffix _filt.fastq.gz). Only under --prefiltered, so raw
   # reads that happen to end in _filt are left alone.
   if (PREFILTERED) sample.names <- sub("_filt$", "", sample.names)
+  o <- order_index(sample.names)
+  fns <- fns[o]; sample.names <- sample.names[o]
 
   if (PREFILTERED) {
     filts <- fns
@@ -353,6 +416,10 @@ if (platform == "illumina") {
     saveRDS(dd, paste0(stem, ".dd.rds"))
     cat(sprintf("wrote %s.dd.rds (dada objects)\n", stem))
   }
+  write_provenance(out_csv, sample.names, list(band_size = 32,
+    filter = if (PREFILTERED) NA else list(
+      min_len = MIN_LEN, max_len = MAX_LEN, max_ee = MAX_EE, trunc_q = TRUNC_Q,
+      max_n = MAX_N, primers = c(primer_fwd, primer_rev))))
 
 } else {
   stop("unknown platform: ", platform, " (expected illumina or pacbio)")
