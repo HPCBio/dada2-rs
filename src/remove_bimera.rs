@@ -246,34 +246,36 @@ fn per_sample_cell_flags(
         backend: p.backend,
         wfa_max_edits: p.wfa_max_edits,
     };
-    let mut buf = AlignBuffers::new();
-    (0..nrow)
-        .map(|i| {
-            (0..ncol)
-                .map(|j| {
-                    let abund = mat[i + j * nrow];
-                    if abund == 0 {
-                        return false;
-                    }
-                    let parents: Vec<&[u8]> = (0..ncol)
-                        .filter(|&k| {
-                            let k_abund = mat[i + k * nrow];
-                            k != j
-                                && k_abund as f64 > p.min_fold_parent_over_abundance * abund as f64
-                                && k_abund >= p.min_parent_abundance
-                        })
-                        .map(|k| seqs[k])
-                        .collect();
-
-                    if parents.len() < 2 {
-                        return false;
-                    }
-
-                    is_bimera_with_buf(seqs[j], &parents, &align_params, &mut buf)
+    if ncol == 0 {
+        return vec![Vec::new(); nrow];
+    }
+    // Cells are independent; run them all in parallel, then regroup by sample.
+    let flags: Vec<bool> = (0..nrow * ncol)
+        .into_par_iter()
+        .map_init(AlignBuffers::new, |buf, cell| {
+            let (i, j) = (cell / ncol, cell % ncol);
+            let abund = mat[i + j * nrow];
+            if abund == 0 {
+                return false;
+            }
+            let parents: Vec<&[u8]> = (0..ncol)
+                .filter(|&k| {
+                    let k_abund = mat[i + k * nrow];
+                    k != j
+                        && k_abund as f64 > p.min_fold_parent_over_abundance * abund as f64
+                        && k_abund >= p.min_parent_abundance
                 })
-                .collect()
+                .map(|k| seqs[k])
+                .collect();
+
+            if parents.len() < 2 {
+                return false;
+            }
+
+            is_bimera_with_buf(seqs[j], &parents, &align_params, buf)
         })
-        .collect()
+        .collect();
+    flags.chunks(ncol).map(<[bool]>::to_vec).collect()
 }
 
 // ---------------------------------------------------------------------------
