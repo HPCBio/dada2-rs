@@ -1315,6 +1315,13 @@ def run_r_single(args, outdir):
 # --------------------------------------------------------------------------
 # reporting
 # --------------------------------------------------------------------------
+def ratio(r, rs, win, loss):
+    """R vs dada2-rs as a ratio >= 1 with the word for its direction: `2.0×
+    faster` when dada2-rs wins, `1.2× slower` when it loses. A bare R/rs ratio
+    read "0.8× less" when dada2-rs used more memory."""
+    return f"{r / rs:.1f}× {win}" if r >= rs else f"{rs / r:.1f}× {loss}"
+
+
 def fmt_rss(kb):
     return f"{kb/1024:.0f} MB" if kb else "—"
 
@@ -1712,12 +1719,12 @@ def main():
                 dlabel = {"true": "pooled denoise", "false": "per-sample dada",
                           "pseudo": "pseudo denoise"}[args.pool]
                 print(f"  {dlabel:<14} : R {r_dada:.1f}s vs dada2-rs "
-                      f"{rs['dada_w']:.1f}s  →  {r_dada/rs['dada_w']:.1f}× faster")
+                      f"{rs['dada_w']:.1f}s  →  {ratio(r_dada, rs['dada_w'], 'faster', 'slower')}")
             print(f"  end-to-end     : R {rr['total_w']:.1f}s vs dada2-rs "
-                  f"{rs['total_w']:.1f}s  →  {rr['total_w']/rs['total_w']:.1f}× faster")
+                  f"{rs['total_w']:.1f}s  →  {ratio(rr['total_w'], rs['total_w'], 'faster', 'slower')}")
             if rs["peak"] and rr["peak"]:
                 print(f"  peak RSS       : R {fmt_rss(rr['peak'])} vs dada2-rs "
-                      f"{fmt_rss(rs['peak'])}  →  {rr['peak']/rs['peak']:.1f}× less")
+                      f"{fmt_rss(rs['peak'])}  →  {ratio(rr['peak'], rs['peak'], 'less', 'more')}")
         if rr_split and not rr_single:
             print("\n  (note: each R split step reloads R + dada2 (~150-200 MB baseline);"
                   " small R steps floor there. Use --r-mode both for a fair wall.)")
