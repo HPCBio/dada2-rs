@@ -258,25 +258,37 @@ fn is_bimera_impl(
     let sqlen = sq.len();
 
     if allow_prune && prune_is_exact(params) {
-        let mut pending: Vec<(usize, usize, usize)> = parents
+        let mut pending: Vec<(usize, LrBound)> = parents
             .iter()
             .enumerate()
             .map(|(k, par)| {
-                let (ul, ur) = lr_upper_bound(sq, par, max_shift as usize);
-                (k, ul, ur)
+                (
+                    k,
+                    lr_upper_bound(sq, par, max_shift as usize, allow_one_off),
+                )
             })
             .collect();
-        return strict_flag_pruned(sqlen, 0, 0, &mut pending, &mut Vec::new(), |k| {
-            bimera_align(sq, parents[k], &align_scores, backend, max_steps, buf);
-            let (al0, al1) = buf.alignment();
-            let (left, right, ..) = get_lr(al0, al1, false, max_shift as usize);
-            // Identity / pure-shift / internal-indel parents count as nothing.
-            if left + right >= sqlen {
-                (0, 0)
-            } else {
-                (left, right)
-            }
-        });
+        return lr_call_pruned(
+            sqlen,
+            allow_one_off,
+            [0; 6],
+            &mut pending,
+            &mut Vec::new(),
+            |k| {
+                bimera_align(sq, parents[k], &align_scores, backend, max_steps, buf);
+                let (al0, al1) = buf.alignment();
+                let (left, right, left_oo, right_oo) =
+                    get_lr(al0, al1, allow_one_off, max_shift as usize);
+                // Identity / pure-shift / internal-indel parents count as nothing.
+                if left + right >= sqlen {
+                    (0, 0, 0, 0, false)
+                } else {
+                    let allowed =
+                        allow_one_off && get_ham_endsfree(al0, al1) >= min_one_off_par_dist;
+                    (left, right, left_oo, right_oo, allowed)
+                }
+            },
+        );
     }
 
     let mut max_left = 0usize;
@@ -429,10 +441,10 @@ fn table_bimera2_impl(
 
             // Alignment results and bounds per parent k, filled on first use.
             let mut cache: Vec<Option<LrEntry>> = vec![None; ncol];
-            let mut bounds: Vec<Option<(usize, usize)>> =
+            let mut bounds: Vec<Option<LrBound>> =
                 if prune { vec![None; ncol] } else { Vec::new() };
-            let mut pending: Vec<(usize, usize, usize)> = Vec::new();
-            let mut suffix_max: Vec<(usize, usize)> = Vec::new();
+            let mut pending: Vec<(usize, LrBound)> = Vec::new();
+            let mut suffix_max: Vec<LrBound> = Vec::new();
 
             for i in 0..nrow {
                 let j_abund = mat[i + j * nrow];
@@ -447,30 +459,25 @@ fn table_bimera2_impl(
 
                 if prune {
                     // Cached parents count at once; the rest go to the pruned scan.
-                    let mut max_left = 0usize;
-                    let mut max_right = 0usize;
+                    let mut maxima: LrMaxima = [0; 6];
                     pending.clear();
                     for k in (0..ncol).filter(|&k| is_parent(k)) {
-                        if let Some((l, r, ..)) = cache[k] {
-                            max_left = max_left.max(l);
-                            max_right = max_right.max(r);
+                        if let Some(e) = cache[k] {
+                            add_lr(&mut maxima, e, allow_one_off);
                         } else {
-                            let (ul, ur) = *bounds[k].get_or_insert_with(|| {
-                                lr_upper_bound(seqs[j], seqs[k], max_shift as usize)
+                            let b = *bounds[k].get_or_insert_with(|| {
+                                lr_upper_bound(seqs[j], seqs[k], max_shift as usize, allow_one_off)
                             });
-                            pending.push((k, ul, ur));
+                            pending.push((k, b));
                         }
                     }
-                    let flagged = strict_flag_pruned(
+                    let flagged = lr_call_pruned(
                         sqlen,
-                        max_left,
-                        max_right,
+                        allow_one_off,
+                        maxima,
                         &mut pending,
                         &mut suffix_max,
-                        |k| {
-                            let e = *cache[k].get_or_insert_with(|| exact(j, k, buf));
-                            (e.0, e.1)
-                        },
+                        |k| *cache[k].get_or_insert_with(|| exact(j, k, buf)),
                     );
                     if flagged {
                         nflag += 1;
@@ -524,59 +531,95 @@ fn table_bimera2_impl(
         .collect()
 }
 
-/// The strict bimera call for one query in one sample, aligning as few
-/// parents as possible (#375).
-///
-/// `max_left`/`max_right` hold the exact maxima of parents already known;
-/// `pending` holds `(id, left bound, right bound)` for the rest, and `exact`
-/// returns a parent's exact `(left, right)`. The call needs
-/// `max(left) + max(right) >= sqlen`. Both maxima only grow, so the scan stops
-/// once the call holds or once no remaining bound can complete it, and skips
-/// a parent whose bounds cannot raise either maximum.
-fn strict_flag_pruned(
-    sqlen: usize,
-    mut max_left: usize,
-    mut max_right: usize,
-    pending: &mut [(usize, usize, usize)],
-    suffix_max: &mut Vec<(usize, usize)>,
-    mut exact: impl FnMut(usize) -> (usize, usize),
-) -> bool {
-    // Highest combined bound first; the id breaks ties deterministically.
-    pending.sort_unstable_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
-    suffix_max.clear();
-    suffix_max.resize(pending.len() + 1, (0, 0));
-    for idx in (0..pending.len()).rev() {
-        let (_, ul, ur) = pending[idx];
-        let (sl, sr) = suffix_max[idx + 1];
-        suffix_max[idx] = (sl.max(ul), sr.max(ur));
+/// Upper bounds on one parent's [`get_lr`] values:
+/// `[left, right, left_oo, right_oo]` (the one-off pair is `0` when unused).
+type LrBound = [usize; 4];
+
+/// Running maxima over a sample's parents: `[left, right]` over every parent,
+/// then `[left, right, left_oo, right_oo]` over the one-off-allowed ones.
+type LrMaxima = [usize; 6];
+
+/// Fold one parent's exact [`LrEntry`] into the maxima.
+#[inline]
+fn add_lr(m: &mut LrMaxima, e: LrEntry, one_off: bool) {
+    let (l, r, loo, roo, allowed) = e;
+    m[0] = m[0].max(l);
+    m[1] = m[1].max(r);
+    if one_off && allowed {
+        m[2] = m[2].max(l);
+        m[3] = m[3].max(r);
+        m[4] = m[4].max(loo);
+        m[5] = m[5].max(roo);
     }
-    for (idx, &(k, ul, ur)) in pending.iter().enumerate() {
-        if max_left + max_right >= sqlen {
+}
+
+/// The bimera call from the maxima, as R's `C_is_bimera` decides it.
+#[inline]
+fn lr_call(m: &LrMaxima, sqlen: usize, one_off: bool) -> bool {
+    m[0] + m[1] >= sqlen || (one_off && (m[2] + m[5] >= sqlen || m[4] + m[3] >= sqlen))
+}
+
+/// The bimera call for one query in one sample, aligning as few parents as
+/// possible (#375).
+///
+/// `maxima` holds what is already known exactly; `pending` holds
+/// `(id, bounds)` for the remaining parents, and `exact` aligns one. The call
+/// only ever turns on as maxima grow, so the scan stops once it holds or once
+/// even the remaining bounds (any parent may turn out one-off-allowed) cannot
+/// make it hold, and skips a parent whose bounds cannot raise any maximum.
+fn lr_call_pruned(
+    sqlen: usize,
+    one_off: bool,
+    mut maxima: LrMaxima,
+    pending: &mut [(usize, LrBound)],
+    suffix_max: &mut Vec<LrBound>,
+    mut exact: impl FnMut(usize) -> LrEntry,
+) -> bool {
+    // Highest strict bound first; the id breaks ties deterministically.
+    pending.sort_unstable_by(|a, b| {
+        (b.1[0] + b.1[1])
+            .cmp(&(a.1[0] + a.1[1]))
+            .then(a.0.cmp(&b.0))
+    });
+    suffix_max.clear();
+    suffix_max.resize(pending.len() + 1, [0; 4]);
+    for idx in (0..pending.len()).rev() {
+        let (b, next) = (pending[idx].1, suffix_max[idx + 1]);
+        suffix_max[idx] = std::array::from_fn(|x| b[x].max(next[x]));
+    }
+    for (idx, &(k, b)) in pending.iter().enumerate() {
+        if lr_call(&maxima, sqlen, one_off) {
             return true;
         }
-        let (sl, sr) = suffix_max[idx];
-        if max_left.max(sl) + max_right.max(sr) < sqlen {
+        let sm = suffix_max[idx];
+        let m = maxima;
+        let cap = [
+            m[0].max(sm[0]),
+            m[1].max(sm[1]),
+            m[2].max(sm[0]),
+            m[3].max(sm[1]),
+            m[4].max(sm[2]),
+            m[5].max(sm[3]),
+        ];
+        if !lr_call(&cap, sqlen, one_off) {
             return false; // no remaining parent can complete a bimera
         }
-        if ul <= max_left && ur <= max_right {
-            continue;
+        let raises = b[0] > m[0]
+            || b[1] > m[1]
+            || (one_off && (b[0] > m[2] || b[1] > m[3] || b[2] > m[4] || b[3] > m[5]));
+        if raises {
+            add_lr(&mut maxima, exact(k), one_off);
         }
-        let (l, r) = exact(k);
-        max_left = max_left.max(l);
-        max_right = max_right.max(r);
     }
-    max_left + max_right >= sqlen
+    lr_call(&maxima, sqlen, one_off)
 }
 
 /// Whether [`lr_upper_bound`] is a valid bound for these parameters (#375).
 ///
-/// It covers the strict model on the banded NW backend, and relies on a
-/// diagonal step always scoring above a gap (see [`lr_upper_bound`]).
+/// It covers the banded NW backend, and relies on a diagonal step always
+/// scoring above a gap (see [`lr_upper_bound`]).
 fn prune_is_exact(p: &BimeraAlignParams) -> bool {
-    !p.allow_one_off
-        && p.backend == AlignBackend::Nw
-        && p.max_shift >= 0
-        && p.match_score.min(p.mismatch) > p.gap_p
+    p.backend == AlignBackend::Nw && p.max_shift >= 0 && p.match_score.min(p.mismatch) > p.gap_p
 }
 
 /// Length of the common run `a[i..]` vs `b[j..]`.
@@ -603,8 +646,8 @@ fn run_back(a: &[u8], i: usize, b: &[u8], j: usize) -> usize {
         .count()
 }
 
-/// Upper bounds on the strict `(left, right)` that [`get_lr`] returns for the
-/// ends-free banded alignment of `sq` against `par`, without aligning (#375).
+/// Upper bounds on what [`get_lr`] returns for the ends-free banded alignment
+/// of `sq` against `par`, without aligning (#375). See [`LrBound`].
 ///
 /// `left` is `c` credited query bases (`c <= band`, the query starting before
 /// the parent) plus a run of exact matches; `right` mirrors it at the 3' end.
@@ -621,7 +664,14 @@ fn run_back(a: &[u8], i: usize, b: &[u8], j: usize) -> usize {
 /// step outscores a gap ([`prune_is_exact`]). So `left` is at most the best of
 /// shapes 1 and 2 over the band's diagonals, or `band` when more than `band`
 /// leading query bases cap the credit. The 3' end is the mirror image.
-fn lr_upper_bound(sq: &[u8], par: &[u8], band: usize) -> (usize, usize) {
+///
+/// With `one_off`, `left_oo` is `left`, at most 1 for the column after the
+/// run's first break, and the run after that column. The break is one
+/// substitution or single-base gap, so the second run continues on the same
+/// diagonal or one beside it: `left_oo` is at most one past the query position
+/// where that second run ends. A credit capped at `band` is the `c = band`
+/// start followed by a parent-gap break, so no further start is needed.
+fn lr_upper_bound(sq: &[u8], par: &[u8], band: usize, one_off: bool) -> LrBound {
     let (lq, lp) = (sq.len(), par.len());
     // In-band diagonals d = parent pos − query pos lie in
     // [-band - (lq-lp)+, band + (lp-lq)+]; widened by 2 so the bound cannot
@@ -629,25 +679,60 @@ fn lr_upper_bound(sq: &[u8], par: &[u8], band: usize) -> (usize, usize) {
     let hi = band + lp.saturating_sub(lq) + 2; // largest d
     let lo = band + lq.saturating_sub(lp) + 2; // largest −d
     let credit = band.min(lq);
+    let last_c = credit.min(lo);
 
-    let mut left = credit;
-    for s in 0..=hi.min(lp) {
-        left = left.max(run_fwd(sq, 0, par, s));
-    }
-    for c in 1..=credit.min(lo) {
-        left = left.max(c + run_fwd(sq, c, par, 0));
-    }
+    // 5' end: run from (qs, ps); returns (strict end, one-off end + 1).
+    let fwd = |qs: usize, ps: usize| {
+        let m = run_fwd(sq, qs, par, ps);
+        let (e, f) = (qs + m, ps + m);
+        let oo = if !one_off {
+            0
+        } else if e >= lq {
+            e + 1
+        } else {
+            let sub = e + 1 + run_fwd(sq, e + 1, par, f + 1);
+            let qgap = e + run_fwd(sq, e, par, f + 1);
+            let pgap = e + 1 + run_fwd(sq, e + 1, par, f);
+            sub.max(qgap).max(pgap) + 1
+        };
+        (e, oo)
+    };
+    // 3' end: run ending at (qe, pe); counts are from the query's end.
+    let back = |qe: usize, pe: usize| {
+        let m = run_back(sq, qe, par, pe);
+        let (e, f) = (qe - m, pe - m);
+        let oo = if !one_off {
+            0
+        } else if e == 0 {
+            lq + 1
+        } else {
+            let sub = lq - e + 1 + run_back(sq, e - 1, par, f.saturating_sub(1));
+            let qgap = lq - e
+                + if f > 0 {
+                    run_back(sq, e, par, f - 1)
+                } else {
+                    0
+                };
+            let pgap = lq - e + 1 + run_back(sq, e - 1, par, f);
+            sub.max(qgap).max(pgap) + 1
+        };
+        (lq - e, oo)
+    };
 
-    // Mirror: reversed diagonals Δ − d (Δ = lp − lq) span the same range, so
-    // trailing parent bases reach `hi` and trailing query bases `lo`.
-    let mut right = credit;
+    let mut b = [credit, credit, 0, 0];
     for s in 0..=hi.min(lp) {
-        right = right.max(run_back(sq, lq, par, lp - s));
+        let (l, loo) = fwd(0, s);
+        let (r, roo) = back(lq, lp - s);
+        b = [b[0].max(l), b[1].max(r), b[2].max(loo), b[3].max(roo)];
     }
-    for c in 1..=credit.min(lo) {
-        right = right.max(c + run_back(sq, lq - c, par, lp));
+    for c in 1..=last_c {
+        let (l, loo) = fwd(c, 0);
+        let (r, roo) = back(lq - c, lp);
+        b = [b[0].max(l), b[1].max(r), b[2].max(loo), b[3].max(roo)];
     }
-    (left.min(lq), right.min(lq))
+    b[0] = b[0].min(lq);
+    b[1] = b[1].min(lq);
+    b
 }
 
 // ---------------------------------------------------------------------------
@@ -1069,7 +1154,7 @@ mod tests {
         }
     }
 
-    /// The bound never undercuts the alignment's strict left/right (#375).
+    /// The bounds never undercut the alignment's left/right, strict and one-off (#375).
     #[test]
     fn lr_upper_bound_dominates_alignment() {
         let p = params();
@@ -1102,9 +1187,19 @@ mod tests {
             };
             bimera_align(&q, &par, &scores, p.backend, 0, &mut buf);
             let (al0, al1) = buf.alignment();
-            let (l, r, ..) = get_lr(al0, al1, false, p.max_shift as usize);
-            let (ul, ur) = lr_upper_bound(&q, &par, p.max_shift as usize);
-            assert!(l <= ul && r <= ur, "exact ({l},{r}) > bound ({ul},{ur})");
+            let exact = get_lr(al0, al1, true, p.max_shift as usize);
+            let exact = [exact.0, exact.1, exact.2, exact.3];
+            let strict = lr_upper_bound(&q, &par, p.max_shift as usize, false);
+            let oo = lr_upper_bound(&q, &par, p.max_shift as usize, true);
+            assert_eq!(
+                strict[..2],
+                oo[..2],
+                "one-off must not change the strict bounds"
+            );
+            assert!(
+                (0..4).all(|x| exact[x] <= oo[x]),
+                "exact {exact:?} > bound {oo:?}"
+            );
         }
     }
 
@@ -1134,10 +1229,17 @@ mod tests {
                 })
                 .collect();
             let refs: Vec<&[u8]> = seqs.iter().map(Vec::as_slice).collect();
-            let run = |prune| table_bimera2_impl(&mat, nrow, ncol, &refs, 1.5, 2, &params(), prune);
-            let (a, b) = (run(true), run(false));
-            for (j, (x, y)) in a.iter().zip(&b).enumerate() {
-                assert_eq!((x.nflag, x.nsam), (y.nflag, y.nsam), "column {j}");
+            for one_off in [false, true] {
+                let p = BimeraAlignParams {
+                    allow_one_off: one_off,
+                    ..params()
+                };
+                let run = |prune| table_bimera2_impl(&mat, nrow, ncol, &refs, 1.5, 2, &p, prune);
+                let (a, b) = (run(true), run(false));
+                for (j, (x, y)) in a.iter().zip(&b).enumerate() {
+                    let ctx = format!("column {j}, one_off {one_off}");
+                    assert_eq!((x.nflag, x.nsam), (y.nflag, y.nsam), "{ctx}");
+                }
             }
         }
     }
@@ -1148,7 +1250,7 @@ mod tests {
     fn is_bimera_prune_matches_exhaustive() {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         let mut buf = AlignBuffers::new();
-        let (mut hits, mut total) = (0, 0);
+        let (mut hits, mut total) = ([0usize; 2], 0);
         for _ in 0..400 {
             let n = 120 + rng.below(200);
             let base = rng.seq(n);
@@ -1164,13 +1266,26 @@ mod tests {
                 _ => parents[rng.below(parents.len())].clone(),
             };
             let refs: Vec<&[u8]> = parents.iter().map(Vec::as_slice).collect();
-            let pruned = is_bimera_impl(&q, &refs, &params(), &mut buf, true);
-            let full = is_bimera_impl(&q, &refs, &params(), &mut buf, false);
-            assert_eq!(pruned, full);
-            hits += full as usize;
+            for (x, one_off) in [false, true].into_iter().enumerate() {
+                let p = BimeraAlignParams {
+                    allow_one_off: one_off,
+                    ..params()
+                };
+                let pruned = is_bimera_impl(&q, &refs, &p, &mut buf, true);
+                let full = is_bimera_impl(&q, &refs, &p, &mut buf, false);
+                assert_eq!(pruned, full, "one_off {one_off}");
+                hits[x] += full as usize;
+            }
             total += 1;
         }
-        // Both outcomes must occur, or the comparison proves little.
-        assert!(hits > 20 && hits < total - 20, "{hits}/{total} flagged");
+        // Both outcomes must occur under each model, and one-off must call
+        // more, or the comparison proves little.
+        for h in hits {
+            assert!(h > 20 && h < total - 20, "{hits:?}/{total} flagged");
+        }
+        assert!(
+            hits[1] > hits[0],
+            "one-off called no extra bimeras: {hits:?}"
+        );
     }
 }

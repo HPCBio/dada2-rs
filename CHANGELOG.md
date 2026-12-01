@@ -84,8 +84,8 @@ minor versions may carry breaking changes).
   bounded from exact runs on the band's diagonals, and a call stops once it is
   settled. The output is unchanged. Consensus CPU time dropped 18–114× on the
   2026-11 benchmark tables (MiSeq SOP, PacBio, NovaSeq 16S; NovaSeq 292 s →
-  3.6 s at 48 threads). Applies to the default strict model on the NW
-  backend; `--allow-one-off` and the WFA backend align every parent as before.
+  3.6 s at 48 threads). Applies with and without `--allow-one-off` on the
+  NW backend; the WFA backend aligns every parent as before.
   `--method per-sample` now runs its samples in parallel; it used one thread.
 - `dev/numa_pin.sh` defaults to `NUMA_POLICY=auto` (#362): bind to one NUMA
   node when the thread count fits the job's cores there and uses at most 3/4
