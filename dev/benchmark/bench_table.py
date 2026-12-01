@@ -30,7 +30,8 @@ def load(path):
     """Return {(stack, step): {wall_s, cpu_s, cores, maxrss_kb}} from a summary.csv."""
     rows = {}
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
+        # Skip the "# numa_effective=..." header line bench_pooled.py writes.
+        for r in csv.DictReader(line for line in f if not line.startswith("#")):
             rows[(r["stack"], r["step"])] = r
     return rows
 
