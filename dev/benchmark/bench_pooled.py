@@ -652,6 +652,11 @@ def filter_illumina(args, bin_, outdir, results):
         if not os.path.exists(r):
             sys.exit(f"missing reverse mate for {f}")
         name = os.path.basename(f).split(args.fwd_pattern)[0]
+        if args.prefiltered:
+            # Already filtered: the inputs are the filtered reads, and no
+            # filter step is timed on either stack.
+            filtFs.append(Path(f)); filtRs.append(Path(r)); names.append(name)
+            continue
         ff = filt / f"{name}_F_filt.fastq.gz"
         fr = filt / f"{name}_R_filt.fastq.gz"
         filtFs.append(ff); filtRs.append(fr); names.append(name)
@@ -662,7 +667,8 @@ def filter_illumina(args, bin_, outdir, results):
                       "--trunc-len", *tl, "--max-n", str(args.max_n),
                       "--max-ee", *ee, "--trunc-q", str(args.trunc_q),
                       "--compress"], outdir / f"filter_{name}.log"))
-    run_phase_concurrent("filter", jobs, results, args.threads)
+    if jobs:
+        run_phase_concurrent("filter", jobs, results, args.threads)
     return {"filtFs": filtFs, "filtRs": filtRs, "names": names}
 
 
@@ -1221,6 +1227,19 @@ def r_common_args(args, statedir):
     return a
 
 
+def r_binned_quals(args):
+    """The anchors when the arm is `binned-qual:<anchors>`, else None.
+
+    The only arm R mirrors: it runs makeBinnedQualErrfun on the same anchors.
+    Every other arm leaves R on loessErrfun (PacBioErrfun for PacBio)."""
+    if not args.errfun_arm or args.platform != "illumina":
+        return None
+    spec = LABEL_RE.match(args.errfun_arm)
+    spec = spec.group(2) if spec else args.errfun_arm
+    name, _, param = spec.partition(":")
+    return param if name == "binned-qual" and param else None
+
+
 def run_r_split(args, outdir, results):
     rscript = args.rscript or "Rscript"
     statedir = outdir / "Rstate"; statedir.mkdir(parents=True, exist_ok=True)
@@ -1261,6 +1280,8 @@ def run_r_single(args, outdir):
     if args.platform == "illumina":
         a += [f"fwd_pattern={args.fwd_pattern}", f"rev_pattern={args.rev_pattern}",
               f"trunc_len={args.trunc_len}"]
+        if args.prefiltered:
+            a.append("prefiltered=true")
     else:
         a += [f"min_len={args.min_len}", f"max_len={args.max_len}",
               f"band={args.band}",
@@ -1268,12 +1289,20 @@ def run_r_single(args, outdir):
               f"max_mismatch={args.max_mismatch}"]
         if args.homo_gap is not None:
             a.append(f"homo_gap={args.homo_gap}")
+    bins = r_binned_quals(args)
+    if bins:
+        a.append(f"binned_quals={bins}")
     log = outdir / "r_single.log"
     if log.exists():
         log.unlink()
     tmp = []
-    run_step("R-single (whole pipeline)",
-             [rscript, str(HERE / "run_dada2_pooled.R"), *a], log, tmp, append_log=True)
+    rc = run_step("R-single (whole pipeline)",
+                  [rscript, str(HERE / "run_dada2_pooled.R"), *a], log, tmp, append_log=True)
+    if rc != 0:
+        # A failed R run is not an R timing: leave it out of the report.
+        print(f"  WARNING: R-single exited {rc}; it is left out of the summary. "
+              f"See {log}", file=sys.stderr, flush=True)
+        return None
     text = log.read_text(errors="replace")
     steps = [{"step": m.group(1), "wall_s": float(m.group(2))}
              for m in re.finditer(r"BENCH_STEP\t(\S+)\t([\d.]+)", text, re.M)]
@@ -1286,6 +1315,13 @@ def run_r_single(args, outdir):
 # --------------------------------------------------------------------------
 # reporting
 # --------------------------------------------------------------------------
+def ratio(r, rs, win, loss):
+    """R vs dada2-rs as a ratio >= 1 with the word for its direction: `2.0×
+    faster` when dada2-rs wins, `1.2× slower` when it loses. A bare R/rs ratio
+    read "0.8× less" when dada2-rs used more memory."""
+    return f"{r / rs:.1f}× {win}" if r >= rs else f"{rs / r:.1f}× {loss}"
+
+
 def fmt_rss(kb):
     return f"{kb/1024:.0f} MB" if kb else "—"
 
@@ -1471,6 +1507,9 @@ def main():
                         "(e.g. learn_fwd.log, dada.log). Does not merge logs and does "
                         "not affect R steps; timing impact is negligible.")
     # Illumina filter params
+    p.add_argument("--prefiltered", action="store_true",
+                   help="Illumina: the inputs are already filtered; skip filtering "
+                        "on both stacks (R needs --r-mode single)")
     p.add_argument("--fwd-pattern", default="_R1")
     p.add_argument("--rev-pattern", default="_R2")
     p.add_argument("--trunc-len", default="240,160")
@@ -1525,6 +1564,16 @@ def main():
         # The R arm learns with loessErrfun and has no equivalent knob, so an R
         # column would silently be the same model in every row.
         raise SystemExit("--errfun-sweep is dada2-rs only; drop --run-r")
+    if args.prefiltered and args.platform != "illumina":
+        raise SystemExit("--prefiltered is Illumina only")
+    if args.prefiltered and args.run_r and args.r_mode != "single":
+        # bench_step.R (split) always filters; refuse rather than time a filter
+        # on one stack only.
+        raise SystemExit("--prefiltered with --run-r needs --r-mode single")
+    if args.run_r and args.errfun_arm and r_binned_quals(args) is None:
+        print("  note: R has no equivalent of --errfun-arm "
+              f"{args.errfun_arm!r}; the R arm uses its default error function.",
+              file=sys.stderr)
     numa_init(args.numa, args.threads)
     if args.reestimate_err_between_rounds and args.pool != "pseudo":
         p_err = "--reestimate-err-between-rounds applies to --pool pseudo only"
@@ -1670,12 +1719,12 @@ def main():
                 dlabel = {"true": "pooled denoise", "false": "per-sample dada",
                           "pseudo": "pseudo denoise"}[args.pool]
                 print(f"  {dlabel:<14} : R {r_dada:.1f}s vs dada2-rs "
-                      f"{rs['dada_w']:.1f}s  →  {r_dada/rs['dada_w']:.1f}× faster")
+                      f"{rs['dada_w']:.1f}s  →  {ratio(r_dada, rs['dada_w'], 'faster', 'slower')}")
             print(f"  end-to-end     : R {rr['total_w']:.1f}s vs dada2-rs "
-                  f"{rs['total_w']:.1f}s  →  {rr['total_w']/rs['total_w']:.1f}× faster")
+                  f"{rs['total_w']:.1f}s  →  {ratio(rr['total_w'], rs['total_w'], 'faster', 'slower')}")
             if rs["peak"] and rr["peak"]:
                 print(f"  peak RSS       : R {fmt_rss(rr['peak'])} vs dada2-rs "
-                      f"{fmt_rss(rs['peak'])}  →  {rr['peak']/rs['peak']:.1f}× less")
+                      f"{fmt_rss(rs['peak'])}  →  {ratio(rr['peak'], rs['peak'], 'less', 'more')}")
         if rr_split and not rr_single:
             print("\n  (note: each R split step reloads R + dada2 (~150-200 MB baseline);"
                   " small R steps floor there. Use --r-mode both for a fair wall.)")

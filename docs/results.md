@@ -35,10 +35,11 @@ evenly spread. Both matter for reading a speedup column honestly.
   specifically the k-mer screen and the pairwise aligner at their core. Almost
   every [finding](findings/index.md) in this project comes from those two steps.
 - **The other steps have had multithreading and little else.** Trimming,
-  filtering, primer removal, chimera detection and removal are faster mainly
-  because per-sample work runs concurrently
-  ([threading the serial steps](findings/threading-serial-steps.md)), not because
-  the algorithms were reworked. Where chimera work *has* gone deeper — the
+  filtering and primer removal are faster mainly because per-sample work runs
+  concurrently ([threading the serial steps](findings/threading-serial-steps.md)),
+  not because the algorithms were reworked. Chimera removal is a direct port of
+  R's and runs level with R, since R's is already multithreaded
+  ([#375](https://github.com/HPCBio/dada2-rs/issues/375)). Where chimera work *has* gone deeper — the
   trimera screen and [`chimera-diagnostics`](commands/chimera-diagnostics.md) —
   it deliberately departs from R's approach, so it is not an optimisation of the
   R step and is not benchmarked as one.
@@ -63,7 +64,104 @@ evenly spread. Both matter for reading a speedup column honestly.
     ```
     then paste the table below.
 
-## PacBio HiFi
+## Current results: dada2-rs 0.5.0 vs R DADA2 1.42.0 (November 2026)
+
+| Dataset | dada2-rs wall (s) | R wall (s) | Speedup | dada2-rs peak (MB) | R peak (MB) | Peak RSS (rs÷R) |
+|---|---:|---:|---:|---:|---:|---:|
+| MiSeq SOP (384 samples) | 94.1 | 711.3 | **7.6×** | 2676 | 5764 | **0.5×** |
+| NovaSeq 16S (30 samples, pre-filtered) | 584.4 | 3986.5 | **6.8×** | 10896 | 8785 | *1.2×* |
+| PacBio HiFi (95 samples), k=5 | 684.0 | 5432.1 | **7.9×** | 11430 | 39713 | **0.3×** |
+| PacBio HiFi (95 samples), k=7 | 215.9 | 5432.1* | **25.2×** | 20543 | 39713* | **0.5×** |
+
+`*` R from the k=5 run (R's k-mer size is fixed at 5).
+
+- **Every step except chimera removal is 5–400× faster than R.** `remove-bimera-denovo`
+  is level with R on all three datasets and is now half of the NovaSeq wall time
+  ([#375](https://github.com/HPCBio/dada2-rs/issues/375)).
+- **R itself is ~2× faster than in the older tables below** (MiSeq 1285 → 711 s,
+  PacBio 11885 → 5432 s), so speedups across the two sets of tables are not
+  comparable. See [R's own speedup](#rs-own-speedup).
+- **NovaSeq is the one dataset where dada2-rs uses more memory than R.** Its peak is
+  in `merge-pairs` (10.9 GB); denoising peaks at 3.6 GB.
+
+Setup:
+
+- dada2-rs `0.5.0-faba72c3` (`main`), `release-native`.
+- R 4.6.2 with DADA2 1.42.0 in the TADA image `ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0`,
+  run as one process (`--r-mode single`).
+- Pooled denoising, 48 threads, `--numa bind` on both stacks, one exclusive node
+  (hpcbioamd, 252 cores).
+- 2 reps per dataset; the reps agree within 1%, and the tables show rep 1.
+- NovaSeq inputs were already filtered (`--prefiltered`), and both stacks use the
+  binned-quality error function (`binned-qual:2,11,25,37`).
+
+### Per step
+
+**MiSeq SOP, pooled, k=5**
+
+| Step | dada2-rs wall (s) | dada2-rs cores | dada2-rs peak (MB) | R wall (s) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| filter | 3.5 | 32.2 | 15 | 10.2 | **3.0×** |
+| learn_fwd | 5.1 | 32.9 | 508 | 43.5 | **8.6×** |
+| learn_rev | 6.1 | 33.2 | 562 | 89.6 | **14.7×** |
+| dada_fwd | 40.2 | 26.1 | 1500 | 224.6 | **5.6×** |
+| dada_rev | 32.2 | 21.8 | 1291 | 200.1 | **6.2×** |
+| merge | 4.8 | 25.5 | 2676 | 131.2 | **27.6×** |
+| make_table | 0.6 | 1.0 | 333 | 0.1 | 0.1× |
+| remove_bimera | 1.7 | 45.4 | 23 | 1.3 | 0.8× |
+| TOTAL | 94.1 | 25.8 | 2676 | 711.3 | **7.6×** |
+
+**NovaSeq 16S, pooled, k=5, pre-filtered**
+
+| Step | dada2-rs wall (s) | dada2-rs cores | dada2-rs peak (MB) | R wall (s) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| learn_fwd | 42.2 | 44.0 | 1382 | 352.9 | **8.4×** |
+| learn_rev | 24.4 | 40.7 | 1514 | 194.7 | **8.0×** |
+| dada_fwd | 115.9 | 34.3 | 3579 | 1625.9 | **14.0×** |
+| dada_rev | 94.5 | 32.5 | 3456 | 1352.2 | **14.3×** |
+| merge | 15.3 | 23.1 | 10896 | 196.0 | **12.8×** |
+| make_table | 1.1 | 1.0 | 499 | 0.1 | 0.1× |
+| remove_bimera | 290.9 | 47.7 | 109 | 255.9 | 0.9× |
+| TOTAL | 584.4 | 41.3 | 10896 | 3986.5 | **6.8×** |
+
+**PacBio HiFi, pooled** (R at k=5)
+
+| Step | dada2-rs k=5 wall (s) | dada2-rs k=7 wall (s) | R wall (s) | Speedup k=5 | Speedup k=7 |
+|---|---:|---:|---:|---:|---:|
+| remove_primers | 5.5 | 5.4 | 2225.6 | **405×** | **412×** |
+| learn | 15.9 | 9.9 | 84.8 | **5.3×** | **8.6×** |
+| dada | 651.8 | 189.8 | 3103.8 | **4.8×** | **16.4×** |
+| make_table | 0.4 | 0.4 | 0.0 | — | — |
+| remove_bimera | 10.5 | 10.5 | 9.9 | 0.9× | 0.9× |
+| TOTAL | 684.0 | 215.9 | 5432.1 | **7.9×** | **25.2×** |
+
+The R `remove_primers` row adds R's `removePrimers` (2211.4 s) and `filterAndTrim`
+(14.2 s); `remove-primers` does both in one pass. Peak RSS: dada2-rs 11.4 GB (k=5)
+and 20.5 GB (k=7), both in `dada`; R 39.7 GB.
+
+### R's own speedup
+
+R ran about 2× faster here than in the June 2026 (v0.1.1) runs further down. Both the R build
+and the thread placement contribute. An R-only MiSeq run on the same node
+separates the two:
+
+| R run | Wall (s) | dada F / R (s) | merge (s, single-threaded) |
+|---|---:|---:|---:|
+| 48 threads, `--numa bind` (table above) | 711 | 225 / 200 | 131 |
+| 48 threads, no placement | 815 | 265 / 239 | 132 |
+| 24 threads, no placement | 874 | 300 / 254 | 132 |
+| older table: 24 threads, no placement, host R 4.5.1 | 1285 | 436 / 355 | 246 |
+
+- **Binding to one NUMA node speeds R up by 15%** (dada by 17–19%), so the comparison
+  above gives R the same placement benefit as dada2-rs. The single-threaded merge
+  step is unchanged, which confirms the node ran at the same speed in all three runs.
+- **Going from 24 to 48 threads gains R only 7%**; R keeps about 10 cores busy.
+- **The rest of the gain is not threading.** Merge (246 → 132 s) and PacBio's serial
+  `removePrimers` (5410 → 2211 s) both ran about 2× faster. The R build changed
+  (image R 4.6.2 / DADA2 1.42.0 vs host R 4.5.1), and node conditions may have
+  differed too; these runs cannot separate those two causes.
+
+## PacBio HiFi (v0.1.1, 24 threads)
 
 * `dada2-rs v0.1.1-9a0c5da3` (v0.1.1 prerelease, `release-native` build)
 * Data is from Hergenrother 2024, 93 total samples, PacBio Sequel IIe.
@@ -228,7 +326,7 @@ This partially addresses [#33](https://github.com/HPCBio/dada2-rs/issues/33).
 Streaming pseudo is not shown: its small per-sample working set holds little
 resident k-mer data, so there is no u16 term to shed (≈flat).
 
-## Illumina MiSeq (F1000, 384 samples)
+## Illumina MiSeq (F1000, 384 samples; v0.1.1, 24 threads)
 
 The majority of recent memory work focused on PacBio data. How does this affect Illumina data processing? 
 
