@@ -37,8 +37,12 @@ evenly spread. Both matter for reading a speedup column honestly.
 - **The other steps have had multithreading and little else.** Trimming,
   filtering and primer removal are faster mainly because per-sample work runs
   concurrently ([threading the serial steps](findings/threading-serial-steps.md)),
-  not because the algorithms were reworked. Chimera removal is a direct port of
-  R's and runs level with R, since R's is already multithreaded
+  not because the algorithms were reworked.
+- **Chimera removal makes R's calls but skips most of R's alignments.** It is a
+  direct port of R's algorithm. Before any alignment, a bound on each parent's
+  overlap shows whether that parent can still change the call. If it can't, the
+  parent is not aligned. Output is identical to the exhaustive scan on all three
+  methods, with and without `--allow-one-off`
   ([#375](https://github.com/HPCBio/dada2-rs/issues/375)). Where chimera work *has* gone deeper — the
   trimera screen and [`chimera-diagnostics`](commands/chimera-diagnostics.md) —
   it deliberately departs from R's approach, so it is not an optimisation of the
@@ -64,20 +68,22 @@ evenly spread. Both matter for reading a speedup column honestly.
     ```
     then paste the table below.
 
-## Current results: dada2-rs 0.5.0 vs R DADA2 1.42.0 (November 2026)
+## Current results: dada2-rs vs R DADA2 1.42.0 (December 2026)
 
 | Dataset | dada2-rs wall (s) | R wall (s) | Speedup | dada2-rs peak (MB) | R peak (MB) | Peak RSS (rs÷R) |
 |---|---:|---:|---:|---:|---:|---:|
-| MiSeq SOP (384 samples) | 94.1 | 711.3 | **7.6×** | 2676 | 5764 | **0.5×** |
-| NovaSeq 16S (30 samples, pre-filtered) | 584.4 | 3986.5 | **6.8×** | 10896 | 8785 | *1.2×* |
-| PacBio HiFi (95 samples), k=5 | 684.0 | 5432.1 | **7.9×** | 11430 | 39713 | **0.3×** |
-| PacBio HiFi (95 samples), k=7 | 215.9 | 5432.1* | **25.2×** | 20543 | 39713* | **0.5×** |
+| MiSeq SOP (384 samples) | 95.1 | 711.3 | **7.5×** | 2669 | 5764 | **0.5×** |
+| NovaSeq 16S (30 samples, pre-filtered) | 303.6 | 3986.5 | **13.1×** | 10863 | 8785 | *1.2×* |
+| PacBio HiFi (95 samples), k=5 | 690.7 | 5432.1 | **7.9×** | 11380 | 39713 | **0.3×** |
+| PacBio HiFi (95 samples), k=7 | 204.8 | 5432.1* | **26.5×** | 20778 | 39713* | **0.5×** |
 
 `*` R from the k=5 run (R's k-mer size is fixed at 5).
 
-- **Every step except chimera removal is 5–400× faster than R.** `remove-bimera-denovo`
-  is level with R on all three datasets and is now half of the NovaSeq wall time
-  ([#375](https://github.com/HPCBio/dada2-rs/issues/375)).
+- **Every step is faster than R.** Chimera removal is now 9–83× faster, after
+  being level with R
+  ([#375](https://github.com/HPCBio/dada2-rs/issues/375)). On NovaSeq it took
+  291 s, half the wall time; it now takes 3.1 s, and end-to-end went from 6.8×
+  to 13.1×.
 - **R itself is ~2× faster than in the older tables below** (MiSeq 1285 → 711 s,
   PacBio 11885 → 5432 s), so speedups across the two sets of tables are not
   comparable. See [R's own speedup](#rs-own-speedup).
@@ -86,12 +92,14 @@ evenly spread. Both matter for reading a speedup column honestly.
 
 Setup:
 
-- dada2-rs `0.5.0-faba72c3` (`main`), `release-native`.
+- dada2-rs `0.5.0-6a7092c` (`main` after #376 and #377), `release-native`.
 - R 4.6.2 with DADA2 1.42.0 in the TADA image `ghcr.io/hpcbio/tada:r4.6.2-dada2-1.42.0`,
   run as one process (`--r-mode single`).
 - Pooled denoising, 48 threads, `--numa bind` on both stacks, one exclusive node
   (hpcbioamd, 252 cores).
-- 2 reps per dataset; the reps agree within 1%, and the tables show rep 1.
+- 2 reps per dataset; the reps agree within 2%, and the tables show rep 1.
+- The R numbers are from the November 2026 runs (jobs 35049–35051). Only the
+  dada2-rs side was rerun (job 35116), since only it changed.
 - NovaSeq inputs were already filtered (`--prefiltered`), and both stacks use the
   binned-quality error function (`binned-qual:2,11,25,37`).
 
@@ -101,43 +109,60 @@ Setup:
 
 | Step | dada2-rs wall (s) | dada2-rs cores | dada2-rs peak (MB) | R wall (s) | Speedup |
 |---|---:|---:|---:|---:|---:|
-| filter | 3.5 | 32.2 | 15 | 10.2 | **3.0×** |
-| learn_fwd | 5.1 | 32.9 | 508 | 43.5 | **8.6×** |
-| learn_rev | 6.1 | 33.2 | 562 | 89.6 | **14.7×** |
-| dada_fwd | 40.2 | 26.1 | 1500 | 224.6 | **5.6×** |
-| dada_rev | 32.2 | 21.8 | 1291 | 200.1 | **6.2×** |
-| merge | 4.8 | 25.5 | 2676 | 131.2 | **27.6×** |
+| filter | 3.3 | 33.9 | 18 | 10.2 | **3.1×** |
+| learn_fwd | 5.2 | 33.2 | 521 | 43.5 | **8.4×** |
+| learn_rev | 6.2 | 33.4 | 562 | 89.6 | **14.5×** |
+| dada_fwd | 42.4 | 27.3 | 1476 | 224.6 | **5.3×** |
+| dada_rev | 32.6 | 21.7 | 1298 | 200.1 | **6.1×** |
+| merge | 4.8 | 26.0 | 2669 | 131.2 | **27.4×** |
 | make_table | 0.6 | 1.0 | 333 | 0.1 | 0.1× |
-| remove_bimera | 1.7 | 45.4 | 23 | 1.3 | 0.8× |
-| TOTAL | 94.1 | 25.8 | 2676 | 711.3 | **7.6×** |
+| remove_bimera | 0.15 | 22.0 | 22 | 1.3 | **8.8×** |
+| TOTAL | 95.1 | 26.1 | 2669 | 711.3 | **7.5×** |
 
 **NovaSeq 16S, pooled, k=5, pre-filtered**
 
 | Step | dada2-rs wall (s) | dada2-rs cores | dada2-rs peak (MB) | R wall (s) | Speedup |
 |---|---:|---:|---:|---:|---:|
-| learn_fwd | 42.2 | 44.0 | 1382 | 352.9 | **8.4×** |
-| learn_rev | 24.4 | 40.7 | 1514 | 194.7 | **8.0×** |
-| dada_fwd | 115.9 | 34.3 | 3579 | 1625.9 | **14.0×** |
-| dada_rev | 94.5 | 32.5 | 3456 | 1352.2 | **14.3×** |
-| merge | 15.3 | 23.1 | 10896 | 196.0 | **12.8×** |
+| learn_fwd | 45.1 | 44.2 | 1420 | 352.9 | **7.8×** |
+| learn_rev | 25.4 | 41.2 | 1526 | 194.7 | **7.7×** |
+| dada_fwd | 117.8 | 34.4 | 3577 | 1625.9 | **13.8×** |
+| dada_rev | 95.3 | 32.7 | 3461 | 1352.2 | **14.2×** |
+| merge | 15.8 | 23.2 | 10863 | 196.0 | **12.4×** |
 | make_table | 1.1 | 1.0 | 499 | 0.1 | 0.1× |
-| remove_bimera | 290.9 | 47.7 | 109 | 255.9 | 0.9× |
-| TOTAL | 584.4 | 41.3 | 10896 | 3986.5 | **6.8×** |
+| remove_bimera | 3.1 | 40.0 | 284 | 255.9 | **83.4×** |
+| TOTAL | 303.6 | 35.2 | 10863 | 3986.5 | **13.1×** |
 
 **PacBio HiFi, pooled** (R at k=5)
 
 | Step | dada2-rs k=5 wall (s) | dada2-rs k=7 wall (s) | R wall (s) | Speedup k=5 | Speedup k=7 |
 |---|---:|---:|---:|---:|---:|
-| remove_primers | 5.5 | 5.4 | 2225.6 | **405×** | **412×** |
-| learn | 15.9 | 9.9 | 84.8 | **5.3×** | **8.6×** |
-| dada | 651.8 | 189.8 | 3103.8 | **4.8×** | **16.4×** |
+| remove_primers | 5.4 | 5.4 | 2225.6 | **412×** | **412×** |
+| learn | 16.2 | 9.8 | 84.8 | **5.2×** | **8.7×** |
+| dada | 668.4 | 189.0 | 3103.8 | **4.6×** | **16.4×** |
 | make_table | 0.4 | 0.4 | 0.0 | — | — |
-| remove_bimera | 10.5 | 10.5 | 9.9 | 0.9× | 0.9× |
-| TOTAL | 684.0 | 215.9 | 5432.1 | **7.9×** | **25.2×** |
+| remove_bimera | 0.33 | 0.33 | 9.9 | **30×** | **30×** |
+| TOTAL | 690.7 | 204.8 | 5432.1 | **7.9×** | **26.5×** |
 
 The R `remove_primers` row adds R's `removePrimers` (2211.4 s) and `filterAndTrim`
 (14.2 s); `remove-primers` does both in one pass. Peak RSS: dada2-rs 11.4 GB (k=5)
-and 20.5 GB (k=7), both in `dada`; R 39.7 GB.
+and 20.8 GB (k=7), both in `dada`; R 39.7 GB.
+
+### Chimera removal, all methods
+
+`remove-bimera-denovo` on the benchmark's NovaSeq 16S table (30 samples × 42,326
+ASVs), 48 threads, `--numa bind`. The reference column is `main` before #376
+for consensus and pooled. For per-sample it is the same code with pruning off,
+because `main`'s per-sample ran on one thread. Outputs are identical in every
+case (jobs 35078, 35085).
+
+| Method | Model | Reference (s) | Now (s) | Speedup |
+|---|---|---:|---:|---:|
+| consensus | strict | 292 | 3.1 | **93×** |
+| consensus | `--allow-one-off` | 294 | 10.0 | **29×** |
+| pooled | strict | 193 | 2.4 | **79×** |
+| pooled | `--allow-one-off` | 175 | 11.5 | **15×** |
+| per-sample | strict | 273 | 2.6 | **104×** |
+| per-sample | `--allow-one-off` | 271 | 9.7 | **28×** |
 
 ### R's own speedup
 
