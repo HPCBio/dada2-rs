@@ -314,7 +314,9 @@ pub struct BimeraFlags {
 /// `mat[i + k*nrow] >= min_abund`.
 ///
 /// Alignments between each (query, parent) pair are cached across samples to
-/// avoid redundant computation.
+/// avoid redundant computation. Under the strict model, parents whose
+/// alignment-free bounds ([`lr_upper_bound`]) cannot change a sample's flag
+/// are not aligned (#375); the flags are R's.
 ///
 /// Runs in parallel over sequences (columns) using Rayon.
 /// Equivalent to C++ `C_table_bimera2`.
@@ -326,6 +328,25 @@ pub fn table_bimera2(
     min_fold: f64,
     min_abund: u32,
     params: &BimeraAlignParams,
+) -> Vec<BimeraFlags> {
+    table_bimera2_impl(mat, nrow, ncol, seqs, min_fold, min_abund, params, true)
+}
+
+/// Cached per-(query, parent) result: `(left, right, left_oo, right_oo, allowed)`.
+type LrEntry = (usize, usize, usize, usize, bool);
+
+/// [`table_bimera2`] with the bound pruning of [`lr_upper_bound`] switchable,
+/// so tests can check the pruned scan against R's exhaustive one.
+#[allow(clippy::too_many_arguments)]
+fn table_bimera2_impl(
+    mat: &[u32],
+    nrow: usize,
+    ncol: usize,
+    seqs: &[&[u8]],
+    min_fold: f64,
+    min_abund: u32,
+    params: &BimeraAlignParams,
+    allow_prune: bool,
 ) -> Vec<BimeraFlags> {
     let BimeraAlignParams {
         allow_one_off,
@@ -348,8 +369,21 @@ pub fn table_bimera2(
     let max_steps = wfa_cost_cap(wfa_max_edits, gap_p as i32);
     assert_eq!(mat.len(), nrow * ncol, "mat length must be nrow * ncol");
     assert_eq!(seqs.len(), ncol, "seqs length must equal ncol");
+    let prune = allow_prune && prune_is_exact(params);
 
-    type Cache = Vec<Option<(usize, usize, usize, usize, bool)>>;
+    // Exact (left, right, ...) for (j, k), from the alignment.
+    let exact = |j: usize, k: usize, buf: &mut AlignBuffers| -> LrEntry {
+        bimera_align(seqs[j], seqs[k], &align_scores, backend, max_steps, buf);
+        let (al0, al1) = buf.alignment();
+        let (left, right, left_oo, right_oo) = get_lr(al0, al1, allow_one_off, max_shift as usize);
+        let allowed = allow_one_off && get_ham_endsfree(al0, al1) >= min_one_off_par_dist;
+        // Invalidate identity/pure-shift/internal-indel parents.
+        if left + right < seqs[j].len() {
+            (left, right, left_oo, right_oo, allowed)
+        } else {
+            (0, 0, 0, 0, allowed)
+        }
+    };
 
     (0..ncol)
         .into_par_iter()
@@ -358,9 +392,12 @@ pub fn table_bimera2(
             let mut nsam = 0u32;
             let mut nflag = 0u32;
 
-            // Cache computed (left, right, left_oo, right_oo, allowed) per parent k.
-            // None = not yet computed.
-            let mut cache: Cache = vec![None; ncol];
+            // Alignment results and bounds per parent k, filled on first use.
+            let mut cache: Vec<Option<LrEntry>> = vec![None; ncol];
+            let mut bounds: Vec<Option<(usize, usize)>> =
+                if prune { vec![None; ncol] } else { Vec::new() };
+            let mut pending: Vec<(usize, usize, usize)> = Vec::new();
+            let mut suffix_max: Vec<(usize, usize)> = Vec::new();
 
             for i in 0..nrow {
                 let j_abund = mat[i + j * nrow];
@@ -368,6 +405,62 @@ pub fn table_bimera2(
                     continue;
                 }
                 nsam += 1;
+                let is_parent = |k: usize| {
+                    let k_abund = mat[i + k * nrow];
+                    k_abund as f64 > min_fold * j_abund as f64 && k_abund >= min_abund
+                };
+
+                if prune {
+                    // Strict model only (`prune_is_exact`). The flag needs
+                    // max(left) + max(right) >= sqlen over this sample's parents;
+                    // both maxima only grow, and a parent whose bounds cannot
+                    // raise either one cannot change the flag.
+                    let mut max_left = 0usize;
+                    let mut max_right = 0usize;
+                    pending.clear();
+                    for k in (0..ncol).filter(|&k| is_parent(k)) {
+                        if let Some((l, r, ..)) = cache[k] {
+                            max_left = max_left.max(l);
+                            max_right = max_right.max(r);
+                        } else {
+                            let (ul, ur) = *bounds[k].get_or_insert_with(|| {
+                                lr_upper_bound(seqs[j], seqs[k], max_shift as usize)
+                            });
+                            pending.push((k, ul, ur));
+                        }
+                    }
+                    // Highest combined bound first; k breaks ties deterministically.
+                    pending
+                        .sort_unstable_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
+                    suffix_max.clear();
+                    suffix_max.resize(pending.len() + 1, (0, 0));
+                    for idx in (0..pending.len()).rev() {
+                        let (_, ul, ur) = pending[idx];
+                        let (sl, sr) = suffix_max[idx + 1];
+                        suffix_max[idx] = (sl.max(ul), sr.max(ur));
+                    }
+                    let mut flagged = max_left + max_right >= sqlen;
+                    for (idx, &(k, ul, ur)) in pending.iter().enumerate() {
+                        if flagged {
+                            break;
+                        }
+                        let (sl, sr) = suffix_max[idx];
+                        if max_left.max(sl) + max_right.max(sr) < sqlen {
+                            break; // no remaining parent can complete a bimera
+                        }
+                        if ul <= max_left && ur <= max_right {
+                            continue;
+                        }
+                        let e = *cache[k].get_or_insert_with(|| exact(j, k, buf));
+                        max_left = max_left.max(e.0);
+                        max_right = max_right.max(e.1);
+                        flagged = max_left + max_right >= sqlen;
+                    }
+                    if flagged {
+                        nflag += 1;
+                    }
+                    continue;
+                }
 
                 let mut max_left = 0usize;
                 let mut max_right = 0usize;
@@ -376,31 +469,9 @@ pub fn table_bimera2(
                 let mut oo_max_left_oo = 0usize;
                 let mut oo_max_right_oo = 0usize;
 
-                for k in 0..ncol {
-                    let k_abund = mat[i + k * nrow];
-                    if k_abund as f64 <= min_fold * j_abund as f64 || k_abund < min_abund {
-                        continue;
-                    }
-
-                    // Compute alignment if not cached for this (j, k) pair.
-                    if cache[k].is_none() {
-                        bimera_align(seqs[j], seqs[k], &align_scores, backend, max_steps, buf);
-                        let (al0, al1) = buf.alignment();
-                        let (left, right, left_oo, right_oo) =
-                            get_lr(al0, al1, allow_one_off, max_shift as usize);
-                        let allowed =
-                            allow_one_off && get_ham_endsfree(al0, al1) >= min_one_off_par_dist;
-
-                        // Invalidate identity/pure-shift/internal-indel parents.
-                        let (l, r, loo, roo) = if left + right < sqlen {
-                            (left, right, left_oo, right_oo)
-                        } else {
-                            (0, 0, 0, 0)
-                        };
-                        cache[k] = Some((l, r, loo, roo, allowed));
-                    }
-
-                    let (l, r, loo, roo, allowed) = cache[k].unwrap();
+                for k in (0..ncol).filter(|&k| is_parent(k)) {
+                    let (l, r, loo, roo, allowed) =
+                        *cache[k].get_or_insert_with(|| exact(j, k, buf));
                     if l > max_left {
                         max_left = l;
                     }
@@ -435,6 +506,88 @@ pub fn table_bimera2(
             BimeraFlags { nflag, nsam }
         })
         .collect()
+}
+
+/// Whether [`lr_upper_bound`] is a valid bound for these parameters (#375).
+///
+/// It covers the strict model on the banded NW backend, and relies on a
+/// diagonal step always scoring above a gap (see [`lr_upper_bound`]).
+fn prune_is_exact(p: &BimeraAlignParams) -> bool {
+    !p.allow_one_off
+        && p.backend == AlignBackend::Nw
+        && p.max_shift >= 0
+        && p.match_score.min(p.mismatch) > p.gap_p
+}
+
+/// Length of the common run `a[i..]` vs `b[j..]`.
+#[inline]
+fn run_fwd(a: &[u8], i: usize, b: &[u8], j: usize) -> usize {
+    if i >= a.len() || j >= b.len() {
+        return 0;
+    }
+    a[i..]
+        .iter()
+        .zip(&b[j..])
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Length of the common run ending at `a[..i]` vs `b[..j]`.
+#[inline]
+fn run_back(a: &[u8], i: usize, b: &[u8], j: usize) -> usize {
+    a[..i]
+        .iter()
+        .rev()
+        .zip(b[..j].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Upper bounds on the strict `(left, right)` that [`get_lr`] returns for the
+/// ends-free banded alignment of `sq` against `par`, without aligning (#375).
+///
+/// `left` is `c` credited query bases (`c <= band`, the query starting before
+/// the parent) plus a run of exact matches; `right` mirrors it at the 3' end.
+/// The alignment's leading columns take one of three shapes:
+///
+/// 1. `s >= 0` free query gaps, then the run from `sq[0]` against `par[s]`;
+/// 2. `c >= 1` free parent gaps, then the run from `sq[c]` against `par[0]`;
+/// 3. `s >= 1` free query gaps, then `c >= 1` parent gaps, then the run.
+///
+/// Shape 3 never occurs: its `c` parent gaps are interior and cost `c·gap_p`,
+/// while stepping `min(s, c)` cells diagonally and starting on the other edge
+/// reaches the same cell on the same (in-band) diagonal for at least
+/// `min(s, c)·min(match, mismatch)`, which is strictly more when every diagonal
+/// step outscores a gap ([`prune_is_exact`]). So `left` is at most the best of
+/// shapes 1 and 2 over the band's diagonals, or `band` when more than `band`
+/// leading query bases cap the credit. The 3' end is the mirror image.
+fn lr_upper_bound(sq: &[u8], par: &[u8], band: usize) -> (usize, usize) {
+    let (lq, lp) = (sq.len(), par.len());
+    // In-band diagonals d = parent pos − query pos lie in
+    // [-band - (lq-lp)+, band + (lp-lq)+]; widened by 2 so the bound cannot
+    // depend on the kernel's exact band edges.
+    let hi = band + lp.saturating_sub(lq) + 2; // largest d
+    let lo = band + lq.saturating_sub(lp) + 2; // largest −d
+    let credit = band.min(lq);
+
+    let mut left = credit;
+    for s in 0..=hi.min(lp) {
+        left = left.max(run_fwd(sq, 0, par, s));
+    }
+    for c in 1..=credit.min(lo) {
+        left = left.max(c + run_fwd(sq, c, par, 0));
+    }
+
+    // Mirror: reversed diagonals Δ − d (Δ = lp − lq) span the same range, so
+    // trailing parent bases reach `hi` and trailing query bases `lo`.
+    let mut right = credit;
+    for s in 0..=hi.min(lp) {
+        right = right.max(run_back(sq, lq, par, lp - s));
+    }
+    for c in 1..=credit.min(lo) {
+        right = right.max(c + run_back(sq, lq - c, par, lp));
+    }
+    (left.min(lq), right.min(lq))
 }
 
 // ---------------------------------------------------------------------------
@@ -792,5 +945,140 @@ mod tests {
 
         assert!(q.is_bimera);
         assert_eq!(q.gap_start, q.gap_end, "no residual gap for a clean bimera");
+    }
+
+    /// Deterministic xorshift for the randomized exactness tests below.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        fn seq(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| b"ACGT"[self.below(4)]).collect()
+        }
+        /// `src` with a few substitutions/indels and shifted ends.
+        fn variant(&mut self, src: &[u8]) -> Vec<u8> {
+            let mut v = src.to_vec();
+            for _ in 0..self.below(6) {
+                let at = self.below(v.len());
+                match self.below(3) {
+                    0 => {
+                        let c = b"ACGT"[self.below(4)];
+                        v[at] = c;
+                    }
+                    1 => {
+                        let c = b"ACGT"[self.below(4)];
+                        v.insert(at, c);
+                    }
+                    _ => {
+                        v.remove(at);
+                    }
+                }
+            }
+            match self.below(4) {
+                0 => {
+                    let n = self.below(20);
+                    v.drain(..n);
+                }
+                1 => {
+                    let n = self.below(20);
+                    let pre = self.seq(n);
+                    v.splice(0..0, pre);
+                }
+                _ => {}
+            }
+            match self.below(4) {
+                0 => {
+                    let n = self.below(20);
+                    v.truncate(v.len() - n);
+                }
+                1 => {
+                    let n = self.below(20);
+                    let post = self.seq(n);
+                    v.extend(post);
+                }
+                _ => {}
+            }
+            v
+        }
+    }
+
+    /// The bound never undercuts the alignment's strict left/right (#375).
+    #[test]
+    fn lr_upper_bound_dominates_alignment() {
+        let p = params();
+        let scores = VectorizedAlignScores {
+            match_score: p.match_score,
+            mismatch: p.mismatch,
+            gap_p: p.gap_p,
+            begin_gap_p: 0,
+            end_gap_p: 0,
+            band: p.max_shift,
+        };
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut buf = AlignBuffers::new();
+        for _ in 0..20_000 {
+            let n = 60 + rng.below(240);
+            let base = rng.seq(n);
+            let q = rng.variant(&base);
+            // A relative, a chimera of two relatives, or an unrelated sequence.
+            let par = match rng.below(3) {
+                0 => rng.variant(&base),
+                1 => {
+                    let (a, b) = (rng.variant(&base), rng.variant(&base));
+                    let cut = rng.below(a.len().min(b.len()));
+                    [&a[..cut], &b[cut..]].concat()
+                }
+                _ => {
+                    let n = 60 + rng.below(240);
+                    rng.seq(n)
+                }
+            };
+            bimera_align(&q, &par, &scores, p.backend, 0, &mut buf);
+            let (al0, al1) = buf.alignment();
+            let (l, r, ..) = get_lr(al0, al1, false, p.max_shift as usize);
+            let (ul, ur) = lr_upper_bound(&q, &par, p.max_shift as usize);
+            assert!(l <= ul && r <= ur, "exact ({l},{r}) > bound ({ul},{ur})");
+        }
+    }
+
+    /// Pruned and exhaustive table scans give the same flags (#375).
+    #[test]
+    fn table_bimera2_prune_matches_exhaustive() {
+        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        for _ in 0..20 {
+            let n = 150 + rng.below(150);
+            let base = rng.seq(n);
+            let mut seqs: Vec<Vec<u8>> = (0..12).map(|_| rng.variant(&base)).collect();
+            for _ in 0..40 {
+                let (a, b) = (rng.below(seqs.len()), rng.below(seqs.len()));
+                let cut = rng.below(seqs[a].len().min(seqs[b].len()));
+                let s = match rng.below(2) {
+                    0 => [&seqs[a][..cut], &seqs[b][cut..]].concat(),
+                    _ => rng.variant(&seqs[a]),
+                };
+                seqs.push(s);
+            }
+            let (nrow, ncol) = (6, seqs.len());
+            let mat: Vec<u32> = (0..nrow * ncol)
+                .map(|x| match rng.below(4) {
+                    0 => 0,
+                    _ if x / nrow < 12 => 50 + rng.below(1000) as u32,
+                    _ => 1 + rng.below(60) as u32,
+                })
+                .collect();
+            let refs: Vec<&[u8]> = seqs.iter().map(Vec::as_slice).collect();
+            let run = |prune| table_bimera2_impl(&mat, nrow, ncol, &refs, 1.5, 2, &params(), prune);
+            let (a, b) = (run(true), run(false));
+            for (j, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert_eq!((x.nflag, x.nsam), (y.nflag, y.nsam), "column {j}");
+            }
+        }
     }
 }
