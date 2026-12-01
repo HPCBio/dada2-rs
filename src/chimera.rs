@@ -559,6 +559,20 @@ fn lr_call(m: &LrMaxima, sqlen: usize, one_off: bool) -> bool {
     m[0] + m[1] >= sqlen || (one_off && (m[2] + m[5] >= sqlen || m[4] + m[3] >= sqlen))
 }
 
+/// The maxima if the parents behind `b` reached their bounds and were all
+/// one-off-allowed: what the call could still become.
+#[inline]
+fn capped(m: &LrMaxima, b: &LrBound) -> LrMaxima {
+    [
+        m[0].max(b[0]),
+        m[1].max(b[1]),
+        m[2].max(b[0]),
+        m[3].max(b[1]),
+        m[4].max(b[2]),
+        m[5].max(b[3]),
+    ]
+}
+
 /// The bimera call for one query in one sample, aligning as few parents as
 /// possible (#375).
 ///
@@ -575,6 +589,17 @@ fn lr_call_pruned(
     suffix_max: &mut Vec<LrBound>,
     mut exact: impl FnMut(usize) -> LrEntry,
 ) -> bool {
+    // Settle the call before sorting when the bounds already decide it: most
+    // non-chimeric queries end here without aligning anything.
+    if lr_call(&maxima, sqlen, one_off) {
+        return true;
+    }
+    let all = pending.iter().fold([0; 4], |a: LrBound, (_, b)| {
+        std::array::from_fn(|x| a[x].max(b[x]))
+    });
+    if !lr_call(&capped(&maxima, &all), sqlen, one_off) {
+        return false;
+    }
     // Highest strict bound first; the id breaks ties deterministically.
     pending.sort_unstable_by(|a, b| {
         (b.1[0] + b.1[1])
@@ -591,17 +616,8 @@ fn lr_call_pruned(
         if lr_call(&maxima, sqlen, one_off) {
             return true;
         }
-        let sm = suffix_max[idx];
         let m = maxima;
-        let cap = [
-            m[0].max(sm[0]),
-            m[1].max(sm[1]),
-            m[2].max(sm[0]),
-            m[3].max(sm[1]),
-            m[4].max(sm[2]),
-            m[5].max(sm[3]),
-        ];
-        if !lr_call(&cap, sqlen, one_off) {
+        if !lr_call(&capped(&m, &suffix_max[idx]), sqlen, one_off) {
             return false; // no remaining parent can complete a bimera
         }
         let raises = b[0] > m[0]
@@ -681,58 +697,62 @@ fn lr_upper_bound(sq: &[u8], par: &[u8], band: usize, one_off: bool) -> LrBound 
     let credit = band.min(lq);
     let last_c = credit.min(lo);
 
-    // 5' end: run from (qs, ps); returns (strict end, one-off end + 1).
-    let fwd = |qs: usize, ps: usize| {
-        let m = run_fwd(sq, qs, par, ps);
-        let (e, f) = (qs + m, ps + m);
-        let oo = if !one_off {
-            0
-        } else if e >= lq {
-            e + 1
-        } else {
-            let sub = e + 1 + run_fwd(sq, e + 1, par, f + 1);
-            let qgap = e + run_fwd(sq, e, par, f + 1);
-            let pgap = e + 1 + run_fwd(sq, e + 1, par, f);
-            sub.max(qgap).max(pgap) + 1
-        };
-        (e, oo)
-    };
-    // 3' end: run ending at (qe, pe); counts are from the query's end.
-    let back = |qe: usize, pe: usize| {
-        let m = run_back(sq, qe, par, pe);
-        let (e, f) = (qe - m, pe - m);
-        let oo = if !one_off {
-            0
-        } else if e == 0 {
-            lq + 1
-        } else {
-            let sub = lq - e + 1 + run_back(sq, e - 1, par, f.saturating_sub(1));
-            let qgap = lq - e
-                + if f > 0 {
-                    run_back(sq, e, par, f - 1)
-                } else {
-                    0
-                };
-            let pgap = lq - e + 1 + run_back(sq, e - 1, par, f);
-            sub.max(qgap).max(pgap) + 1
-        };
-        (lq - e, oo)
-    };
-
-    let mut b = [credit, credit, 0, 0];
+    // Strict: the run from each start (the hot path; kept free of one-off work).
+    let mut left = credit;
+    let mut right = credit;
     for s in 0..=hi.min(lp) {
-        let (l, loo) = fwd(0, s);
-        let (r, roo) = back(lq, lp - s);
-        b = [b[0].max(l), b[1].max(r), b[2].max(loo), b[3].max(roo)];
+        left = left.max(run_fwd(sq, 0, par, s));
+        right = right.max(run_back(sq, lq, par, lp - s));
     }
     for c in 1..=last_c {
-        let (l, loo) = fwd(c, 0);
-        let (r, roo) = back(lq - c, lp);
-        b = [b[0].max(l), b[1].max(r), b[2].max(loo), b[3].max(roo)];
+        left = left.max(c + run_fwd(sq, c, par, 0));
+        right = right.max(c + run_back(sq, lq - c, par, lp));
     }
-    b[0] = b[0].min(lq);
-    b[1] = b[1].min(lq);
-    b
+    if !one_off {
+        return [left.min(lq), right.min(lq), 0, 0];
+    }
+
+    // One-off: from the end of each start's run, one break then a second run;
+    // returns one past where the second run ends (5') / starts (3', counted
+    // from the query's end).
+    let fwd_oo = |qs: usize, ps: usize| {
+        let m = run_fwd(sq, qs, par, ps);
+        let (e, f) = (qs + m, ps + m);
+        if e >= lq {
+            return e + 1;
+        }
+        let sub = e + 1 + run_fwd(sq, e + 1, par, f + 1);
+        let qgap = e + run_fwd(sq, e, par, f + 1);
+        let pgap = e + 1 + run_fwd(sq, e + 1, par, f);
+        sub.max(qgap).max(pgap) + 1
+    };
+    let back_oo = |qe: usize, pe: usize| {
+        let m = run_back(sq, qe, par, pe);
+        let (e, f) = (qe - m, pe - m);
+        if e == 0 {
+            return lq + 1;
+        }
+        let sub = lq - e + 1 + run_back(sq, e - 1, par, f.saturating_sub(1));
+        let qgap = lq - e
+            + if f > 0 {
+                run_back(sq, e, par, f - 1)
+            } else {
+                0
+            };
+        let pgap = lq - e + 1 + run_back(sq, e - 1, par, f);
+        sub.max(qgap).max(pgap) + 1
+    };
+    let mut left_oo = 0;
+    let mut right_oo = 0;
+    for s in 0..=hi.min(lp) {
+        left_oo = left_oo.max(fwd_oo(0, s));
+        right_oo = right_oo.max(back_oo(lq, lp - s));
+    }
+    for c in 1..=last_c {
+        left_oo = left_oo.max(fwd_oo(c, 0));
+        right_oo = right_oo.max(back_oo(lq - c, lp));
+    }
+    [left.min(lq), right.min(lq), left_oo, right_oo]
 }
 
 // ---------------------------------------------------------------------------
