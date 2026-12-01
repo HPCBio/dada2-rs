@@ -79,13 +79,14 @@ minor versions may carry breaking changes).
 
 ### Changed
 
-- `remove-bimera-denovo --method consensus` skips the alignments that cannot
-  change a sample's bimera call (#375). Each parent's left/right overlap is
-  bounded from exact runs on the band's diagonals, and a sample stops once its
-  call is settled. The output is unchanged. CPU time dropped 30–110× on the
-  2026-11 benchmark tables (MiSeq SOP, PacBio, NovaSeq 16S). Applies to the
-  default strict model on the NW backend; `--allow-one-off` and the WFA
-  backend align every parent as before.
+- `remove-bimera-denovo` skips the alignments that cannot change a bimera
+  call, for all three methods (#375). Each parent's left/right overlap is
+  bounded from exact runs on the band's diagonals, and a call stops once it is
+  settled. The output is unchanged. Consensus CPU time dropped 18–114× on the
+  2026-11 benchmark tables (MiSeq SOP, PacBio, NovaSeq 16S; NovaSeq 292 s →
+  3.6 s at 48 threads). Applies to the default strict model on the NW
+  backend; `--allow-one-off` and the WFA backend align every parent as before.
+  `--method per-sample` now runs its samples in parallel; it used one thread.
 - `dev/numa_pin.sh` defaults to `NUMA_POLICY=auto` (#362): bind to one NUMA
   node when the thread count fits the job's cores there and uses at most 3/4
   of the node, interleave otherwise. NovaSeq `dada-pooled` at 48 threads ran

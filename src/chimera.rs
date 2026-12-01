@@ -224,6 +224,18 @@ pub fn is_bimera_with_buf(
     params: &BimeraAlignParams,
     buf: &mut AlignBuffers,
 ) -> bool {
+    is_bimera_impl(sq, parents, params, buf, true)
+}
+
+/// [`is_bimera_with_buf`] with the bound pruning switchable, so tests can check
+/// it against the exhaustive scan.
+fn is_bimera_impl(
+    sq: &[u8],
+    parents: &[&[u8]],
+    params: &BimeraAlignParams,
+    buf: &mut AlignBuffers,
+    allow_prune: bool,
+) -> bool {
     let BimeraAlignParams {
         allow_one_off,
         min_one_off_par_dist,
@@ -244,6 +256,29 @@ pub fn is_bimera_with_buf(
     };
     let max_steps = wfa_cost_cap(wfa_max_edits, gap_p as i32);
     let sqlen = sq.len();
+
+    if allow_prune && prune_is_exact(params) {
+        let mut pending: Vec<(usize, usize, usize)> = parents
+            .iter()
+            .enumerate()
+            .map(|(k, par)| {
+                let (ul, ur) = lr_upper_bound(sq, par, max_shift as usize);
+                (k, ul, ur)
+            })
+            .collect();
+        return strict_flag_pruned(sqlen, 0, 0, &mut pending, &mut Vec::new(), |k| {
+            bimera_align(sq, parents[k], &align_scores, backend, max_steps, buf);
+            let (al0, al1) = buf.alignment();
+            let (left, right, ..) = get_lr(al0, al1, false, max_shift as usize);
+            // Identity / pure-shift / internal-indel parents count as nothing.
+            if left + right >= sqlen {
+                (0, 0)
+            } else {
+                (left, right)
+            }
+        });
+    }
+
     let mut max_left = 0usize;
     let mut max_right = 0usize;
     let mut oo_max_left = 0usize;
@@ -411,10 +446,7 @@ fn table_bimera2_impl(
                 };
 
                 if prune {
-                    // Strict model only (`prune_is_exact`). The flag needs
-                    // max(left) + max(right) >= sqlen over this sample's parents;
-                    // both maxima only grow, and a parent whose bounds cannot
-                    // raise either one cannot change the flag.
+                    // Cached parents count at once; the rest go to the pruned scan.
                     let mut max_left = 0usize;
                     let mut max_right = 0usize;
                     pending.clear();
@@ -429,33 +461,17 @@ fn table_bimera2_impl(
                             pending.push((k, ul, ur));
                         }
                     }
-                    // Highest combined bound first; k breaks ties deterministically.
-                    pending
-                        .sort_unstable_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
-                    suffix_max.clear();
-                    suffix_max.resize(pending.len() + 1, (0, 0));
-                    for idx in (0..pending.len()).rev() {
-                        let (_, ul, ur) = pending[idx];
-                        let (sl, sr) = suffix_max[idx + 1];
-                        suffix_max[idx] = (sl.max(ul), sr.max(ur));
-                    }
-                    let mut flagged = max_left + max_right >= sqlen;
-                    for (idx, &(k, ul, ur)) in pending.iter().enumerate() {
-                        if flagged {
-                            break;
-                        }
-                        let (sl, sr) = suffix_max[idx];
-                        if max_left.max(sl) + max_right.max(sr) < sqlen {
-                            break; // no remaining parent can complete a bimera
-                        }
-                        if ul <= max_left && ur <= max_right {
-                            continue;
-                        }
-                        let e = *cache[k].get_or_insert_with(|| exact(j, k, buf));
-                        max_left = max_left.max(e.0);
-                        max_right = max_right.max(e.1);
-                        flagged = max_left + max_right >= sqlen;
-                    }
+                    let flagged = strict_flag_pruned(
+                        sqlen,
+                        max_left,
+                        max_right,
+                        &mut pending,
+                        &mut suffix_max,
+                        |k| {
+                            let e = *cache[k].get_or_insert_with(|| exact(j, k, buf));
+                            (e.0, e.1)
+                        },
+                    );
                     if flagged {
                         nflag += 1;
                     }
@@ -506,6 +522,50 @@ fn table_bimera2_impl(
             BimeraFlags { nflag, nsam }
         })
         .collect()
+}
+
+/// The strict bimera call for one query in one sample, aligning as few
+/// parents as possible (#375).
+///
+/// `max_left`/`max_right` hold the exact maxima of parents already known;
+/// `pending` holds `(id, left bound, right bound)` for the rest, and `exact`
+/// returns a parent's exact `(left, right)`. The call needs
+/// `max(left) + max(right) >= sqlen`. Both maxima only grow, so the scan stops
+/// once the call holds or once no remaining bound can complete it, and skips
+/// a parent whose bounds cannot raise either maximum.
+fn strict_flag_pruned(
+    sqlen: usize,
+    mut max_left: usize,
+    mut max_right: usize,
+    pending: &mut [(usize, usize, usize)],
+    suffix_max: &mut Vec<(usize, usize)>,
+    mut exact: impl FnMut(usize) -> (usize, usize),
+) -> bool {
+    // Highest combined bound first; the id breaks ties deterministically.
+    pending.sort_unstable_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
+    suffix_max.clear();
+    suffix_max.resize(pending.len() + 1, (0, 0));
+    for idx in (0..pending.len()).rev() {
+        let (_, ul, ur) = pending[idx];
+        let (sl, sr) = suffix_max[idx + 1];
+        suffix_max[idx] = (sl.max(ul), sr.max(ur));
+    }
+    for (idx, &(k, ul, ur)) in pending.iter().enumerate() {
+        if max_left + max_right >= sqlen {
+            return true;
+        }
+        let (sl, sr) = suffix_max[idx];
+        if max_left.max(sl) + max_right.max(sr) < sqlen {
+            return false; // no remaining parent can complete a bimera
+        }
+        if ul <= max_left && ur <= max_right {
+            continue;
+        }
+        let (l, r) = exact(k);
+        max_left = max_left.max(l);
+        max_right = max_right.max(r);
+    }
+    max_left + max_right >= sqlen
 }
 
 /// Whether [`lr_upper_bound`] is a valid bound for these parameters (#375).
@@ -1080,5 +1140,37 @@ mod tests {
                 assert_eq!((x.nflag, x.nsam), (y.nflag, y.nsam), "column {j}");
             }
         }
+    }
+
+    /// Pruned and exhaustive `is_bimera` agree, for the pooled and per-sample
+    /// methods (#375).
+    #[test]
+    fn is_bimera_prune_matches_exhaustive() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut buf = AlignBuffers::new();
+        let (mut hits, mut total) = (0, 0);
+        for _ in 0..400 {
+            let n = 120 + rng.below(200);
+            let base = rng.seq(n);
+            let parents: Vec<Vec<u8>> =
+                (0..2 + rng.below(10)).map(|_| rng.variant(&base)).collect();
+            let q = match rng.below(3) {
+                0 => {
+                    let (a, b) = (rng.below(parents.len()), rng.below(parents.len()));
+                    let cut = rng.below(parents[a].len().min(parents[b].len()));
+                    [&parents[a][..cut], &parents[b][cut..]].concat()
+                }
+                1 => rng.variant(&parents[0]),
+                _ => parents[rng.below(parents.len())].clone(),
+            };
+            let refs: Vec<&[u8]> = parents.iter().map(Vec::as_slice).collect();
+            let pruned = is_bimera_impl(&q, &refs, &params(), &mut buf, true);
+            let full = is_bimera_impl(&q, &refs, &params(), &mut buf, false);
+            assert_eq!(pruned, full);
+            hits += full as usize;
+            total += 1;
+        }
+        // Both outcomes must occur, or the comparison proves little.
+        assert!(hits > 20 && hits < total - 20, "{hits}/{total} flagged");
     }
 }
