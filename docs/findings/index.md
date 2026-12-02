@@ -217,6 +217,10 @@ reader benefit. Three homes, and only three:
   native builds on 95 PacBio samples WFA `global` only ties NW and ends-free is
   19% slower, and NW has been batched since. NW stays the default and the
   error-model backend.
+- [Pseudo-pooling: stream samples, don't cache them](pseudo-streaming.md) —
+  caching every sample's uniques across both `dada-pseudo` rounds saves 2.8% of
+  `dada` wall for +249% peak memory, and R shows the same trade. Streaming is
+  the default; `--cache-samples` is opt-in (#22 closed).
 - [Pooled memory: peeling the peak](pooled-memory.md) — pooled `dada` on 93
   PacBio samples went **52.3 → 13.6 GB at k=7**, and k=8 from 42.8 GB to 13.6 GB
   where it previously did not fit at all — every step byte-identical. The point
@@ -257,6 +261,14 @@ reader benefit. Three homes, and only three:
   362-sample MiSeq run) and peak RSS 14–30%. A cheaper format could save at most
   the parse, **≤3.9% of wall**, so issue #1 is closed. The write-side cost is
   gzip at level 6, ~60% of a per-sample `derep`.
+- [Pooled `dada`'s serial phases](pooled-serial-phases.md) — the start of the
+  pooled performance arc. Pooled `dada` used 10–13 of 24 cores because of its
+  serial shuffle and bud scans. **Threading them failed** (`b_shuffle2` +63–81%
+  `dada` wall; do not retry), because the scans are bandwidth-bound. Cutting the
+  work succeeded: an incremental shuffle (#86) and a per-cluster `b_bud` cache
+  (#85) took the pipeline from 427 to 359 s (−16%). A shuffle doing 55% fewer
+  comparisons ran 22% slower on scattered reads, the first of several times
+  access pattern beat operation count.
 - [Carrying `compmax` across buds](shuffle-compmax-carry.md) — the remaining
   serial lever in pooled `dada` is worth −7.5% wall on 16S and a +10.5%
   *regression* on ITS2 from the same NovaSeq run; comparison counts overstate

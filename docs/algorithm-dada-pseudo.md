@@ -62,7 +62,7 @@ round 2, trading memory for not re-reading the inputs.
     Round 2 needs each sample's uniques again, so caching looks free — but
     holding all samples resident to avoid one re-read costs far more memory than
     the re-read costs time. Keeping `--cache-samples` off by default was settled
-    deliberately; see [Results](results.md).
+    deliberately; see [Pseudo-pooling: stream samples, don't cache them](findings/pseudo-streaming.md).
 
 Both paths fan samples across sub-pools with the same
 `for_each_sample_concurrent` used by [`dada`](algorithm-dada.md), so

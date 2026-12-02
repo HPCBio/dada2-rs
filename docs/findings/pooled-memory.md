@@ -58,6 +58,12 @@ The win scales exactly with `4^k` (−1.1 GB at k5 against −16.6 GB at k7 ≈ 
 plus a k7-only **wall-clock bonus** of −5.6% from the reduced memory traffic.
 Concordance 2082 = 2082, churn 0.
 
+**The wall bonus is memory-bandwidth relief, not saved CPU.** At k7, pooled and
+cached runs had depressed core counts (18.2 and 19.8 of 24) that rose 3.4% and
+2.7% once the vectors were gone. At k5 pooled already ran 22.8 cores, and wall
+was flat. A saving in the build itself would have shown at both k. Streaming
+pseudo holds little resident k-mer data per sample, so it was flat too.
+
 ### Two follow-ups, both closed as non-viable
 
 Worth recording so they are not re-proposed:

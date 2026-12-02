@@ -147,7 +147,7 @@ that sample's read count.
 
 [`main.rs:1692`][phase] reports derep, merge, `run_dada` and output wall times
 with percentages, labelled serial or parallel. Only `run_dada` is parallel, so the
-other three bound achievable speedup — see [Results](results.md). Peak RSS is
+other three bound achievable speedup — see [Pooled `dada`'s serial phases](findings/pooled-serial-phases.md). Peak RSS is
 reported after merge and after the core call, the two points that define the
 pooled memory profile.
 

@@ -202,7 +202,7 @@ which is exactly what step E consumes on the next turn of the loop.
     The tail block at [`dada.rs:777-863`][sV] prints phase times, map parallel
     efficiency, shuffle redundancy, bud-combine volume and p-update churn — the
     instrumentation behind the issue-85 and issue-87 gating decisions. See
-    [Results](results.md).
+    [Pooled `dada`'s serial phases](findings/pooled-serial-phases.md).
 
 ## Where each threshold acts
 
