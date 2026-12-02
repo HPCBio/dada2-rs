@@ -1,17 +1,21 @@
 # Benchmark results
 
-Head-to-head performance vs R DADA2 on representative datasets. Numbers come from
-the benchmark harness (see [Tooling & metrics](benchmarking.md)) run on our
-cluster — the datasets are large, so these are run manually and the tables below
-are regenerated from each run's `summary.csv` with
-[`bench_table.py`](#regenerating-these-tables).
+Head-to-head performance vs R DADA2 on three representative datasets: 
+* MiSeq (364 samples, full data from [citation needed])
+* PacBio HiFi (95 samples, full data from [citation needed])
+* NovaSeq V4, 16S (30 samples, full data from [citation needed])
+
+Numbers come from the benchmark harness (see [Tooling &
+metrics](benchmarking.md)) run on our cluster — the datasets are large, so
+these are run manually and the tables below are regenerated from each run's
+`summary.csv` with [`bench_table.py`](#regenerating-these-tables).
 
 ## Methodology
 
 - **Function-vs-function.** Each mode compares the dada2-rs subcommand against
   its direct R analog, one process each: `dada-pooled` ↔ `pool=TRUE`, multi-input
   `dada` ↔ `pool=FALSE`, `dada-pseudo` ↔ `pool="pseudo"`.
-- **Wall** is the fair end-to-end time (R as a single process). **Speedup** =
+- **Wall** is the fair end-to-end time (R as a single chained process). **Speedup** =
   R wall ÷ dada2-rs wall.
 - **Peak RSS** is the per-process high-water mark. The ratio is reported as
   **dada2-rs ÷ R**, so it reads directly as a fraction of the comparator's
@@ -34,7 +38,7 @@ evenly spread. Both matter for reading a speedup column honestly.
 - **Optimisation effort is concentrated in `dada` and `learn-errors`** —
   specifically the k-mer screen and the pairwise aligner at their core. Almost
   every [finding](findings/index.md) in this project comes from those two steps.
-- **The other steps have had multithreading and little else.** Trimming,
+- **The other steps are multithreaded, with fewer optimizations.** Trimming,
   filtering and primer removal are faster mainly because per-sample work runs
   concurrently ([threading the serial steps](findings/threading-serial-steps.md)),
   not because the algorithms were reworked.
@@ -48,7 +52,7 @@ evenly spread. Both matter for reading a speedup column honestly.
   it deliberately departs from R's approach, so it is not an optimisation of the
   R step and is not benchmarked as one.
 - **Taxonomic assignment is not in these tables at all.** `assign-taxonomy` and
-  `assign-species` have never been benchmarked head-to-head.
+  `assign-species` will be benchmarked separately, head-to-head.
 - **`make_table` is not a comparable step.** The two tools are given different
   inputs and do different work: dada2-rs reads several per-sample JSON artifacts
   with no mapping information, while R converts a single in-memory RDS object

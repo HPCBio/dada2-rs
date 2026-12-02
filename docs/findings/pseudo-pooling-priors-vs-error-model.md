@@ -14,7 +14,7 @@ re-estimated model out of pseudo-pooling's first step and into its second is not
 the error model supplied by the caller is meant to hold across both steps. So our
 priors-only default is not merely a defensible reading of the published
 definition, it is the intended semantics, and `--reestimate-err-between-rounds`
-emulates a behaviour its author does not intend.
+emulates unintended behaviour based on the feedback of DADA2's author.
 
 **Both behaviours are now pinned in CI.** The concordance harness carries two
 pseudo arms, each compared against an R reference built the same way, and both
@@ -37,16 +37,19 @@ Independently, enabling our emulation moves us from 31 ASVs apart from R to 3, a
 
 ## Background
 
-Two things prompted this. First, a long-standing observation (CJ, in R, some years
-ago): `dada(pool="pseudo")` and a hand-rolled two-round run — round 1 per-sample,
-round 2 per-sample with round-1 priors filtered by the same rule — gave
-*different* results, with the manual form recovering more. They should have been
-identical: same inputs, same `PSEUDO_PREVALENCE = 2` / `PSEUDO_ABUNDANCE = Inf`
-selection over the pre-chimera table. The motivation for splitting the run was
-parallel per-sample denoising on a cluster.
+Two things prompted this. First, a long-standing observation (CJ, in R, some
+years ago): `dada(pool="pseudo")` and a hand-rolled two-round run — round 1
+per-sample, round 2 per-sample with round-1 priors filtered by the same
+rule — gave *different* results, with the manual form recovering more. Based on the
+described behavior outlined in [DADA2's online
+documentation](https://benjjneb.github.io/dada2/pseudo.html) they should
+have been identical: same inputs, same `PSEUDO_PREVALENCE = 2` /
+`PSEUDO_ABUNDANCE = Inf` selection over the pre-chimera table. The
+motivation for splitting the run was parallel per-sample denoising on a
+cluster.
 
 Second, reading R's `dada()` offers a mechanism. Pseudo-pooling there is not two
-`dada()` calls; it is two turns of the self-consistency loop:
+explicit `dada()` calls; it is two turns of the self-consistency loop:
 
 | `R/dada.R` | Behaviour |
 | --- | --- |
@@ -70,7 +73,7 @@ From the DADA2 documentation:
 > from the unrestricted set of all possible amplicon sequences that must be
 > considered by the naive algorithm.
 
-This wording is the basis of the sharpest test on this page. If the error model is
+This wording is the basis for the primary test on this page. If the error model is
 held fixed, the **only** input that changes between rounds is the prior flags.
 A round-2 ASV that appears in *no* sample's round-1 output and is *not* a prior
 therefore has no legitimate source — it is an off-target call from the
@@ -166,16 +169,17 @@ specificity.
 ### Why the default is 1 and not 0
 
 On the 20-sample subset this count was **0**, and it was tempting to treat
-"unexplained == 0" as an invariant. At scale it is 1, and the mechanism is
-understood: flagging a prior changes the partition, so a *non-prior* unique can
-newly clear `OMEGA_A` because its cluster or center moved. Abundance p-values are
-computed against the partition, so this second-order effect is expected in rare
-cases.
+"unexplained == 0" as an invariant. However at scale it is 1; tracing the
+mechanism for the difference gives a simple explanation: understood:
+flagging a prior changes the partition, so a *non-prior* unique can newly
+clear `OMEGA_A` because its cluster or center moved. Abundance p-values are
+computed against the partition, so this second-order effect is expected but only in
+rare cases.
 
-**Consequence:** unexplained-ASV count is a quantity to *monitor with a bound*,
-never a hard equality assertion — at 1 in ~98,713 it is noise, while 72 is
-signal. An `== 0` assertion derived from the small subset would have failed on
-real data.
+**Consequence:** unexplained-ASV count is a quantity to *monitor with a bound*, 
+never a hard equality assertion — at 1 in ~98,713 it is essentially
+explainable noise, however 72 is signal. An `== 0` assertion derived from the
+small subset would have failed on real data.
 
 ## Observed directly: R round 2 uses a different model
 
@@ -308,7 +312,7 @@ Per-sample counts, keyed by (sample, sequence). "Reads placed differently" is
   post-chimera table above had our default at 409 vs R's 415 and the re-fit at
   416. Here (R 4.6.2, DADA2 1.42.0) they are 410 and 415.
 
-## What this dictates
+## What this means for `dada2-rs`
 
 1. **Keep priors-only as the default.** Every measured axis supports it: more
    reads recovered, fewer ASVs, ~1/72nd the unexplained ASVs. It is also what the
@@ -326,18 +330,16 @@ Per-sample counts, keyed by (sample, sequence). "Reads placed differently" is
    the published description, while matching R would close a known ~4% pseudo-mode
    ASV gap (~1.5% post-chimera). That framing assumed R's behaviour was a
    legitimate alternative definition. It is not — it is unintended. So the residual
-   ASV gap against R in pseudo mode is **expected and correct**, and should be
-   documented as such rather than treated as a defect to close. Concordance testing
-   in pseudo mode should compare against R *with the re-fit suppressed*, or accept
-   a known offset.
+   ASV gap against R in pseudo mode is **expected** and is documented as such rather 
+   than treated as a defect to close. Concordance testing in pseudo mode should compare 
+   against R *with the re-fit suppressed*, or accept a known offset.
 4. **The upstream question is answered; a report is now optional.** The chain was
    already complete — a mechanism in `dada.R`, the code path observed executing,
    the predicted output direction, the specific ASVs, both controls verified. The
-   one open question was whether the re-fit is intended, and it is not. What
-   remains is a decision about whether to file, not further evidence-gathering.
-   Worth noting the behaviour is invisible from R: it is a single `dada()` call,
+   one open question was whether the re-fit is intended, and it is not.
+   Worth noting: the behaviour is invisible from R, it is a single `dada()` call
    and the return value reports only round 1's `err_in`.
-5. **Bound, do not assert, the provenance check.** See above.
+5. **Bound, do not assert, the provenance check.** See above for the reasoning.
 6. **Cover pseudo mode in the concordance guardrail.** *Done:* both pseudo arms
    are pinned in CI (see the verdict above), and the
    [at-scale runs](#at-scale-on-three-platforms-the-re-fit-is-the-whole-difference)
