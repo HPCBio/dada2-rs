@@ -128,10 +128,15 @@ if (platform == "illumina") {
   errR <- timed("learn_rev", learnErrors(filtRs, nbases = nbases, errorEstimationFunction = errfun,
                                          multithread = multithread))
 
+  # dada() re-fits err with errorEstimationFunction (loessErrfun unless given), and
+  # pool="pseudo" denoises round 2 with that re-fit; pass learnErrors' errfun so
+  # the re-fit matches the model, as dada-pseudo --reestimate-err-between-rounds does.
   ddF <- timed("dada_fwd", dada(dada_input(filtFs), err = errF, pool = pool_flag,
+                                errorEstimationFunction = errfun,
                                 PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                                 multithread = multithread))
   ddR <- timed("dada_rev", dada(dada_input(filtRs), err = errR, pool = pool_flag,
+                                errorEstimationFunction = errfun,
                                 PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                                 multithread = multithread))
 
@@ -177,8 +182,9 @@ if (platform == "illumina") {
                                     BAND_SIZE = band, HOMOPOLYMER_GAP_PENALTY = homo,
                                     multithread = multithread))
 
+  # As for Illumina: the pseudo re-fit uses learnErrors' errfun.
   dd <- timed("dada", dada(dada_input(filts), err = err, pool = pool_flag, BAND_SIZE = band,
-                           HOMOPOLYMER_GAP_PENALTY = homo,
+                           HOMOPOLYMER_GAP_PENALTY = homo, errorEstimationFunction = PacBioErrfun,
                            PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                            multithread = multithread))
 
