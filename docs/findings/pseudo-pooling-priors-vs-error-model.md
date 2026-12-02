@@ -14,7 +14,7 @@ re-estimated model out of pseudo-pooling's first step and into its second is not
 the error model supplied by the caller is meant to hold across both steps. So our
 priors-only default is not merely a defensible reading of the published
 definition, it is the intended semantics, and `--reestimate-err-between-rounds`
-emulates a behaviour its author does not intend.
+emulates unintended behaviour based on the feedback of DADA2's author.
 
 **Both behaviours are now pinned in CI.** The concordance harness carries two
 pseudo arms, each compared against an R reference built the same way, and both
@@ -37,16 +37,19 @@ Independently, enabling our emulation moves us from 31 ASVs apart from R to 3, a
 
 ## Background
 
-Two things prompted this. First, a long-standing observation (CJ, in R, some years
-ago): `dada(pool="pseudo")` and a hand-rolled two-round run — round 1 per-sample,
-round 2 per-sample with round-1 priors filtered by the same rule — gave
-*different* results, with the manual form recovering more. They should have been
-identical: same inputs, same `PSEUDO_PREVALENCE = 2` / `PSEUDO_ABUNDANCE = Inf`
-selection over the pre-chimera table. The motivation for splitting the run was
-parallel per-sample denoising on a cluster.
+Two things prompted this. First, a long-standing observation (CJ, in R, some
+years ago): `dada(pool="pseudo")` and a hand-rolled two-round run — round 1
+per-sample, round 2 per-sample with round-1 priors filtered by the same
+rule — gave *different* results, with the manual form recovering more. Based on the
+described behavior outlined in [DADA2's online
+documentation](https://benjjneb.github.io/dada2/pseudo.html) they should
+have been identical: same inputs, same `PSEUDO_PREVALENCE = 2` /
+`PSEUDO_ABUNDANCE = Inf` selection over the pre-chimera table. The
+motivation for splitting the run was parallel per-sample denoising on a
+cluster.
 
 Second, reading R's `dada()` offers a mechanism. Pseudo-pooling there is not two
-`dada()` calls; it is two turns of the self-consistency loop:
+explicit `dada()` calls; it is two turns of the self-consistency loop:
 
 | `R/dada.R` | Behaviour |
 | --- | --- |
@@ -70,7 +73,7 @@ From the DADA2 documentation:
 > from the unrestricted set of all possible amplicon sequences that must be
 > considered by the naive algorithm.
 
-This wording is the basis of the sharpest test on this page. If the error model is
+This wording is the basis for the primary test on this page. If the error model is
 held fixed, the **only** input that changes between rounds is the prior flags.
 A round-2 ASV that appears in *no* sample's round-1 output and is *not* a prior
 therefore has no legitimate source — it is an off-target call from the
@@ -166,16 +169,17 @@ specificity.
 ### Why the default is 1 and not 0
 
 On the 20-sample subset this count was **0**, and it was tempting to treat
-"unexplained == 0" as an invariant. At scale it is 1, and the mechanism is
-understood: flagging a prior changes the partition, so a *non-prior* unique can
-newly clear `OMEGA_A` because its cluster or center moved. Abundance p-values are
-computed against the partition, so this second-order effect is expected in rare
-cases.
+"unexplained == 0" as an invariant. However at scale it is 1; tracing the
+mechanism for the difference gives a simple explanation: understood:
+flagging a prior changes the partition, so a *non-prior* unique can newly
+clear `OMEGA_A` because its cluster or center moved. Abundance p-values are
+computed against the partition, so this second-order effect is expected but only in
+rare cases.
 
-**Consequence:** unexplained-ASV count is a quantity to *monitor with a bound*,
-never a hard equality assertion — at 1 in ~98,713 it is noise, while 72 is
-signal. An `== 0` assertion derived from the small subset would have failed on
-real data.
+**Consequence:** unexplained-ASV count is a quantity to *monitor with a bound*, 
+never a hard equality assertion — at 1 in ~98,713 it is essentially
+explainable noise, however 72 is signal. An `== 0` assertion derived from the
+small subset would have failed on real data.
 
 ## Observed directly: R round 2 uses a different model
 
@@ -260,7 +264,55 @@ table is far smaller than the denoising-stage difference, and the fact that thes
 ASVs are predominantly chimera-like is further evidence they are spurious rather
 than rescued signal.
 
-## What this dictates
+## At scale on three platforms: the re-fit is the whole difference
+
+**With `--reestimate-err-between-rounds`, full-scale pseudo-pooled runs match
+R on MiSeq, NovaSeq and PacBio: identical ASV sets on two of the three, and 3
+ASVs out of ~19,650 apart on NovaSeq.** Our default differs from R by 5–579
+ASVs, all low-abundance, and the re-fit accounts for that difference.
+
+Data: the December 2026 benchmark runs (jobs 35125–35127 and 35577; setup in
+[Results](../results.md#per-sample-and-pseudo-pooled)). 48 threads, rep 1,
+final chimera-free tables. R used `learnErrors`' own error function in
+`dada()` (loess on MiSeq, binned-quality on NovaSeq, `PacBioErrfun` on PacBio),
+so the re-fit stays in the same model family as on our side. PacBio is k=5,
+matching R. The `learn-errors` inputs were not pinned, unlike the
+[parity ledger](r-parity-floor-and-ceiling.md); agreement held regardless.
+
+ASV sets, from `dev/compare_pseudo_vs_r.py`:
+
+| Dataset | R ASVs | default: ASVs / Jaccard vs R / R-only / ours-only | `--reestimate…`: ASVs / Jaccard vs R / R-only / ours-only |
+|---|---:|---|---|
+| MiSeq SOP (384 samples) | 415 | 410 / 0.9880 / 5 / 0 | **415 / 1.0000 / 0 / 0** |
+| NovaSeq 16S (30 samples) | 19,655 | 19,465 / 0.9517 / 579 / 389 | **19,656 / 0.9998 / 1 / 2** |
+| PacBio HiFi (95 samples) | 1,905 | 1,890 / 0.9766 / 30 / 15 | **1,905 / 1.0000 / 0 / 0** |
+
+Per-sample counts, keyed by (sample, sequence). "Reads placed differently" is
+Σ|our count − R's count| ÷ (our total + R's total):
+
+| Dataset | default: cells identical / reads placed differently | `--reestimate…`: cells identical / reads placed differently |
+|---|---|---|
+| MiSeq SOP | 96.75% / 0.084% | **99.99% / 0.0003%** |
+| NovaSeq 16S | 93.33% / 0.73% | **99.97% / 0.003%** |
+| PacBio HiFi | 94.88% / 0.13% | **99.97% / 0.0003%** |
+
+- **The default's extra and missing ASVs are all low-abundance.** The largest
+  one-sided ASV has 93 reads (NovaSeq); on MiSeq it has 5. This repeats the
+  pre-chimera result above on two more platforms.
+- **The NovaSeq residual is the size of a tie-break difference, not a method
+  gap.** 1 R-only ASV of 1 read and 2 ours-only ASVs of at most 27 reads, out of
+  ~19,650, is the scale of the member-order floor measured in
+  [#157](https://github.com/HPCBio/dada2-rs/issues/157); it was not traced
+  further.
+- **Per-sample (`pool=FALSE`) runs are the control.** They have no second round,
+  and on the same jobs they match R with identical ASV sets on all three
+  datasets (420, 16,405 and 1,922 ASVs; ≥99.78% of cells identical). So the
+  pseudo-mode difference comes from round 2's error model and nothing else.
+- **The MiSeq result reproduces the earlier one on a newer R build.** The
+  post-chimera table above had our default at 409 vs R's 415 and the re-fit at
+  416. Here (R 4.6.2, DADA2 1.42.0) they are 410 and 415.
+
+## What this means for `dada2-rs`
 
 1. **Keep priors-only as the default.** Every measured axis supports it: more
    reads recovered, fewer ASVs, ~1/72nd the unexplained ASVs. It is also what the
@@ -278,20 +330,20 @@ than rescued signal.
    the published description, while matching R would close a known ~4% pseudo-mode
    ASV gap (~1.5% post-chimera). That framing assumed R's behaviour was a
    legitimate alternative definition. It is not — it is unintended. So the residual
-   ASV gap against R in pseudo mode is **expected and correct**, and should be
-   documented as such rather than treated as a defect to close. Concordance testing
-   in pseudo mode should compare against R *with the re-fit suppressed*, or accept
-   a known offset.
+   ASV gap against R in pseudo mode is **expected** and is documented as such rather 
+   than treated as a defect to close. Concordance testing in pseudo mode should compare 
+   against R *with the re-fit suppressed*, or accept a known offset.
 4. **The upstream question is answered; a report is now optional.** The chain was
    already complete — a mechanism in `dada.R`, the code path observed executing,
    the predicted output direction, the specific ASVs, both controls verified. The
-   one open question was whether the re-fit is intended, and it is not. What
-   remains is a decision about whether to file, not further evidence-gathering.
-   Worth noting the behaviour is invisible from R: it is a single `dada()` call,
+   one open question was whether the re-fit is intended, and it is not.
+   Worth noting: the behaviour is invisible from R, it is a single `dada()` call
    and the return value reports only round 1's `err_in`.
-5. **Bound, do not assert, the provenance check.** See above.
-6. **Cover pseudo mode in the concordance guardrail**, which currently exercises
-   per-sample and pooled.
+5. **Bound, do not assert, the provenance check.** See above for the reasoning.
+6. **Cover pseudo mode in the concordance guardrail.** *Done:* both pseudo arms
+   are pinned in CI (see the verdict above), and the
+   [at-scale runs](#at-scale-on-three-platforms-the-re-fit-is-the-whole-difference)
+   confirm the re-estimate arm on three platforms.
 
 ## Why this was hard to see from R
 

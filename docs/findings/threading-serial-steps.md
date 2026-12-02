@@ -23,8 +23,9 @@ Four results, in decreasing order of how much they change what you should do:
 
 ## Where the time actually went
 
-From the [benchmark scoreboard](../results.md#per-step-comparisons) — PacBio
-pooled, k=7, dada2-rs vs R-single:
+From the June 2026 (v0.1.1, 24 threads) benchmark — PacBio pooled, k=7,
+dada2-rs vs R-single. [Current numbers](../results.md) differ, but the shape
+is the same:
 
 | Step | dada2-rs (s) | effective cores | R (s) | speedup |
 |---|---:|---:|---:|---:|
@@ -41,6 +42,9 @@ modes. Both are steps where R processes samples one at a time.
 **Read the bottom two rows as carefully as the top one — but read them
 differently.** `remove_bimera` sits at parity despite using 23.6 cores, because R
 already parallelises bimera detection: there was no serial baseline to beat.
+*Changed later:* skipping alignments that cannot change a call made it 9–83×
+faster than R, with identical output
+([#375](https://github.com/HPCBio/dada2-rs/issues/375)).
 `make_table` runs at 1.0 effective cores, and its ratio is **not a result at
 all** — the two tools are handed different inputs and do different work there,
 and both finish in well under a second. See [what these tables do and do not

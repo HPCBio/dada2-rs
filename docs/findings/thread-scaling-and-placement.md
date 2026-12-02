@@ -128,7 +128,8 @@ clean test is one pool bound at 48 **and** 64 — worth doing before the default
   NovaSeq reps differed by 2.9%, and the helper now binds by default when the
   threads fit a node (at most 3/4 of it until job 34194, below).
 - **Published absolute numbers are conservative.** Everything in
-  [Results](../results.md) was gathered interleaved at sub-domain thread counts.
+  [Results](../results.md) before November 2026 was gathered interleaved at
+  sub-domain thread counts; the current tables use `--numa bind`.
   A/B *deltas* are unaffected — both arms always shared the policy.
 - **The benchmark harness now applies placement symmetrically** (`--numa`), since
   pinning one stack and not the other would inflate every speedup by ~25%.

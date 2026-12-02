@@ -116,8 +116,10 @@ nav:
     - Alignment paradigm (global ends-free): findings/alignment-paradigm.md
     - WFA as an alignment backend: findings/wfa-viability.md
     - Pooled memory: findings/pooled-memory.md
+    - Pseudo-pooling streams samples: findings/pseudo-streaming.md
     - Derep load is format-bound: findings/derep-load-format-bound.md
     - Dereplicate per sample, keep JSON: findings/per-sample-derep.md
+    - Pooled dada's serial phases: findings/pooled-serial-phases.md
     - Carrying compmax across buds: findings/shuffle-compmax-carry.md
     - Redesigning b_shuffle (closed): findings/shuffle-build-scan.md
     - "Inside b_shuffle: the reconcile": findings/shuffle-reconcile.md

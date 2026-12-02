@@ -508,7 +508,7 @@ question, and it is answerable only with both arms treated alike.
 
 | policy | what it does | when |
 |---|---|---|
-| `none` (default) | no `numactl` | matches every historical run in [Results](results.md) |
+| `none` (default) | no `numactl` | matches every run before November 2026 |
 | `interleave` | pages round-robin across domains | most reproducible; see `dev/numa_pin.sh` |
 | `bind` | CPUs *and* memory on one domain | fastest **when the thread count fits inside a domain** |
 
