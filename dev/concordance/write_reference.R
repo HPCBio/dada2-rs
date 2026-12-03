@@ -31,7 +31,7 @@ all_args <- args
 if (length(args) < 3) stop(paste(
   "usage: write_reference.R <illumina|pacbio> <data-dir> <out.csv>",
   "[primer_fwd primer_rev] [--pool=false|pseudo|true] [--errfun=loess|binned-qual]",
-  "[--binned-quals=2,11,25,37] [--prefiltered] [--threads=N] [--nbases=N]",
+  "[--binned-quals=2,11,25,37] [--prefiltered] [--threads=N] [--nbases=N] [--max-mismatch=N]",
   "  --pool=pseudo-fixed-err: two pseudo rounds sharing ONE error model (#221)",
   "[--train-samples=FILE] [--sample-order=FILE] [--save-dada]",
   "(--pool/--prefiltered/--train-samples/--nbases apply to BOTH platforms)"))
@@ -100,6 +100,9 @@ if (PREFILTERED) cat("inputs treated as pre-filtered; skipping filterAndTrim\n")
 # allocation, oversubscribing the node and making any timing meaningless.
 # Prefer an explicit count: --threads=N, else $SLURM_CPUS_PER_TASK, else the old
 # TRUE so off-cluster behaviour is unchanged.
+# --max-mismatch=N: mergePairs(maxMismatch = N), default 0; run_illumina.sh's
+# MAX_MISMATCH must match (#274).
+MAX_MISMATCH <- as.integer(flag("max-mismatch", "0"))
 THREADS <- flag("threads")
 MT <- if (!is.na(THREADS)) {
   as.integer(THREADS)
@@ -259,7 +262,8 @@ write_provenance <- function(out_csv, sample.names, params) {
     args = all_args,
     params = c(params, list(
       pool = pool_raw, errfun = ERRFUN, binned_quals = BINNED,
-      prefiltered = PREFILTERED, threads = if (isTRUE(MT)) "detectCores" else MT,
+      prefiltered = PREFILTERED, max_mismatch = MAX_MISMATCH,
+      threads = if (isTRUE(MT)) "detectCores" else MT,
       nbases = NBASES, train_samples = TRAIN_SAMPLES,
       train_samples_md5 = md5(TRAIN_SAMPLES),
       sample_order = SAMPLE_ORDER, sample_order_md5 = md5(SAMPLE_ORDER))),
@@ -332,7 +336,7 @@ if (platform == "illumina") {
     ddF <- dada(filtFs, err = errF, pool = POOL, multithread = MT)
     ddR <- dada(filtRs, err = errR, pool = POOL, multithread = MT)
   }
-  mergers <- mergePairs(ddF, filtFs, ddR, filtRs)
+  mergers <- mergePairs(ddF, filtFs, ddR, filtRs, maxMismatch = MAX_MISMATCH)
   seqtab <- makeSequenceTable(mergers)
   seqtab.nochim <- removeBimeraDenovo(seqtab, method = "consensus",
                                       multithread = MT, verbose = TRUE)
