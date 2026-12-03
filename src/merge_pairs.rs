@@ -23,7 +23,7 @@
 //!
 //! `dereplicate()` returns uniques sorted by abundance descending, ties by
 //! sequence — matching R `derepFastq` ordering. That order is total, so the
-//! serial re-dereplication here ([`dereplicate_serial`]) yields the same
+//! map-only re-dereplication here ([`dereplicate_map`]) yields the same
 //! unique indices as the thread-parallel one `dada` used.  No need to save
 //! a separate derep JSON: the dada JSON's `map` field references unique
 //! indices that re-derepping the source FASTQ will reproduce exactly.
@@ -40,7 +40,7 @@ use std::path::Path;
 use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 
-use crate::derep::dereplicate_serial;
+use crate::derep::dereplicate_map;
 use crate::misc::WithPath;
 use crate::misc::{intstr, nt_decode};
 use crate::nwalign::{AlignBuffers, align_endsfree_with_buf};
@@ -117,7 +117,7 @@ pub struct MergeParams {
     pub concat_nnn_len: usize,
     /// When true, trim portions of fwd/rev that overhang past the other read.
     pub trim_overhang: bool,
-    /// Phred quality-score offset for FASTQ re-dereplication.
+    /// Unused: re-dereplication reads no quality scores (#380).
     pub phred_offset: u8,
     /// When true, verify that the fwd and rev dada JSONs carry the same
     /// `sample` field, that it equals the resolved sample name, and that both
@@ -518,31 +518,21 @@ pub fn merge_sample(
     };
 
     let fwd_derep = if is_gz(fwd_fastq_path) {
-        dereplicate_serial(
+        dereplicate_map(
             MultiGzDecoder::new(File::open(fwd_fastq_path)?),
-            params.phred_offset,
             params.verbose,
         )?
     } else {
-        dereplicate_serial(
-            File::open(fwd_fastq_path)?,
-            params.phred_offset,
-            params.verbose,
-        )?
+        dereplicate_map(File::open(fwd_fastq_path)?, params.verbose)?
     };
 
     let rev_derep = if is_gz(rev_fastq_path) {
-        dereplicate_serial(
+        dereplicate_map(
             MultiGzDecoder::new(File::open(rev_fastq_path)?),
-            params.phred_offset,
             params.verbose,
         )?
     } else {
-        dereplicate_serial(
-            File::open(rev_fastq_path)?,
-            params.phred_offset,
-            params.verbose,
-        )?
+        dereplicate_map(File::open(rev_fastq_path)?, params.verbose)?
     };
 
     // ---- Validate pairing ----
@@ -560,7 +550,7 @@ pub fn merge_sample(
     }
 
     // Sanity-check that the dada map sizes are plausible.
-    if fwd_map.len() != fwd_derep.uniques.len() {
+    if fwd_map.len() != fwd_derep.n_uniques {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -568,11 +558,11 @@ pub fn merge_sample(
                  check that the same FASTQ was used for both `dada` and `merge-pairs`",
                 sample_name,
                 fwd_map.len(),
-                fwd_derep.uniques.len()
+                fwd_derep.n_uniques
             ),
         ));
     }
-    if rev_map.len() != rev_derep.uniques.len() {
+    if rev_map.len() != rev_derep.n_uniques {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -580,7 +570,7 @@ pub fn merge_sample(
                  check that the same FASTQ was used for both `dada` and `merge-pairs`",
                 sample_name,
                 rev_map.len(),
-                rev_derep.uniques.len()
+                rev_derep.n_uniques
             ),
         ));
     }

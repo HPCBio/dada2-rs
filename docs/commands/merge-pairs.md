@@ -66,7 +66,8 @@ dada runs came from, re-dereplicated here to recover the read → unique map.
 **`--sample-names`** — comma-separated sample names, one per input set, in
 `--fwd-dada` order; defaults to the `--fwd-dada` filename stems.
 
-**`--phred-offset`** — 33 for Sanger / Illumina 1.8+, 64 for Illumina 1.3–1.7.
+**`--phred-offset`** — ignored. Merging uses only each read's unique index, not
+its quality scores (#380); the flag is accepted so existing scripts still run.
 
 ## Merging
 

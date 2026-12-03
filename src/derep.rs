@@ -181,12 +181,7 @@ impl PartialDerep {
         // disagreeing with R; the lexical tie-break closes the remaining gap
         // for equal-abundance uniques. (Total order on distinct sequences, so
         // sort stability is irrelevant.)
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| {
-            self.counts[b]
-                .cmp(&self.counts[a])
-                .then_with(|| self.seq_order[a].cmp(&self.seq_order[b]))
-        });
+        let order = abundance_order(&self.counts, &self.seq_order);
 
         // Apply the permutation to uniques and quals; remap each `map`
         // entry from old → new index.
@@ -215,35 +210,68 @@ impl PartialDerep {
     }
 }
 
-/// Single-threaded [`dereplicate`]: streams records into one accumulator, with
-/// no chunk buffer and no per-worker partials. Output is identical, since the
-/// final order is a total order. For callers that already parallelise across
-/// samples (`merge-pairs`): on NovaSeq 16S the parallel fold cost 4.5× the
-/// per-sample memory for no speed (#380).
-pub fn dereplicate_serial<R: io::Read>(
-    reader: R,
-    phred_offset: u8,
-    verbose: bool,
-) -> io::Result<Derep> {
+/// Unique indices in [`Derep`] order: count descending, ties by sequence.
+fn abundance_order<S: AsRef<[u8]>>(counts: &[u64], seqs: &[S]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..counts.len()).collect();
+    order.sort_by(|&a, &b| {
+        counts[b]
+            .cmp(&counts[a])
+            .then_with(|| seqs[a].as_ref().cmp(seqs[b].as_ref()))
+    });
+    order
+}
+
+/// What `merge-pairs` needs from a re-dereplication: each read's unique index,
+/// in [`Derep`] order, and the number of uniques.
+pub struct DerepMap {
+    pub map: Vec<usize>,
+    pub n_uniques: usize,
+}
+
+/// Single-threaded, map-only [`dereplicate`]: the same `map` and unique count,
+/// without quality sums or a second copy of each sequence. `merge-pairs`
+/// already runs samples in parallel; the parallel fold and the quality sums
+/// set its peak memory (#380).
+pub fn dereplicate_map<R: io::Read>(reader: R, verbose: bool) -> io::Result<DerepMap> {
     let mut fastq_reader = fastq::io::Reader::new(BufReader::new(reader));
-    let mut acc = PartialDerep::new();
+    let mut seq_to_idx: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut counts: Vec<u64> = Vec::new();
+    let mut map: Vec<usize> = Vec::new();
     let mut record = fastq::Record::default();
     while fastq_reader.read_record(&mut record)? > 0 {
-        acc.add_record(
-            record.sequence().to_vec(),
-            record.quality_scores(),
-            phred_offset,
-        );
+        let seq = record.sequence();
+        let idx = match seq_to_idx.get(seq) {
+            Some(&i) => i,
+            None => {
+                let i = counts.len();
+                seq_to_idx.insert(seq.to_vec(), i);
+                counts.push(0);
+                i
+            }
+        };
+        counts[idx] += 1;
+        map.push(idx);
     }
-    let derep = acc.into_derep();
+    let n = counts.len();
+    let mut seqs: Vec<Vec<u8>> = vec![Vec::new(); n];
+    for (seq, i) in seq_to_idx {
+        seqs[i] = seq;
+    }
+    let mut old_to_new = vec![0usize; n];
+    for (new_idx, &old_idx) in abundance_order(&counts, &seqs).iter().enumerate() {
+        old_to_new[old_idx] = new_idx;
+    }
+    for m in &mut map {
+        *m = old_to_new[*m];
+    }
     if verbose {
         eprintln!(
             "[derep] {} raw sequences -> {} unique sequences",
-            derep.map.len(),
-            derep.uniques.len()
+            map.len(),
+            n
         );
     }
-    Ok(derep)
+    Ok(DerepMap { map, n_uniques: n })
 }
 
 /// Records assigned to each thread per chunk — total chunk size scales with thread count.
@@ -649,11 +677,11 @@ mod tests {
         pool(&[sample(&[("AAAA", 1, u32::MAX)]), sample(&[("AAAA", 1, 1)])]);
     }
 
-    /// `merge-pairs` relies on this: its serial derep must reproduce the unique
+    /// `merge-pairs` relies on this: its map-only derep must reproduce the unique
     /// indices of the parallel one that `dada` ran (#380). 50k reads span two
     /// chunks at 4 threads; equal-count uniques exercise the tie-break.
     #[test]
-    fn serial_matches_parallel() {
+    fn map_only_matches_parallel() {
         let mut fq = Vec::new();
         let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
         for i in 0..50_000u32 {
@@ -678,10 +706,9 @@ mod tests {
             .build()
             .unwrap();
         let par = dereplicate(&fq[..], 33, &pool, false).unwrap();
-        let ser = dereplicate_serial(&fq[..], 33, false).unwrap();
+        let ser = dereplicate_map(&fq[..], false).unwrap();
         assert!(par.uniques.len() > 1_000 && par.uniques.len() < 50_000);
-        assert_eq!(par.uniques, ser.uniques);
-        assert_eq!(par.quals, ser.quals);
+        assert_eq!(par.uniques.len(), ser.n_uniques);
         assert_eq!(par.map, ser.map);
     }
 }
