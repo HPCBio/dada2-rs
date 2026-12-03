@@ -83,9 +83,12 @@ and 1 / −8 / −8 otherwise. These are not the denoising scores: the heavy
 penalties make a short perfect overlap win over a longer imperfect one at
 another offset, which matters on length-variable amplicons such as ITS
 ([#272](https://github.com/HPCBio/dada2-rs/issues/272)). Where the two reads
-disagree at an accepted mismatch, the forward base is used; R instead takes the
-base from whichever read's cluster has more error-free reads
-([#274](https://github.com/HPCBio/dada2-rs/issues/274)).
+disagree at an accepted mismatch, the base comes from the read whose ASV has more
+reads with no substitutions (`n0` in the dada JSON), forward on a tie, as R's
+`prefer`; each merged record reports it as `prefer` (1 forward, 2 reverse)
+([#274](https://github.com/HPCBio/dada2-rs/issues/274)). A dada JSON from before
+`n0` falls back to the forward base, with a warning when `--max-mismatch` is
+above 0.
 
 **`--just-concatenate`** — concatenate forward and RC(reverse) with an N spacer
 instead of merging.

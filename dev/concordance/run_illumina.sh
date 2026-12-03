@@ -31,6 +31,10 @@ THREADS="${4:-2}"
 # write_reference.R takes a matching argument.
 POOL="${POOL:-false}"
 
+# MAX_MISMATCH: merge-pairs --max-mismatch (R maxMismatch); default 0. Above 0
+# the reference must come from write_reference.R --max-mismatch=N (#274).
+MAX_MISMATCH="${MAX_MISMATCH:-0}"
+
 ALIGN_BACKEND="${ALIGN_BACKEND:-}"
 backend_arg=()
 [ -n "$ALIGN_BACKEND" ] && backend_arg=(--align-backend "$ALIGN_BACKEND")
@@ -402,7 +406,7 @@ done
 run_step merge-pairs "$BIN" merge-pairs \
     --fwd-dada "${dadaFs[@]}" --rev-dada "${dadaRs[@]}" \
     --fwd-fastq "${filtFs[@]}" --rev-fastq "${filtRs[@]}" \
-    --threads "$THREADS" -o "$OUT/merged.json"
+    --max-mismatch "$MAX_MISMATCH" --threads "$THREADS" -o "$OUT/merged.json"
 
 echo "==> make-sequence-table"
 run_step make-sequence-table "$BIN" make-sequence-table "$OUT/merged.json" -o "$OUT/seqtab.json"

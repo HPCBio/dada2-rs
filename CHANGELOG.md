@@ -163,6 +163,14 @@ minor versions may carry breaking changes).
   and Bioconda build with this profile. Release builds take about twice as long.
 
 ### Fixed
+
+- `merge-pairs` takes the base at an accepted overlap mismatch from the read
+  whose ASV has more `n0`, as R's `mergePairs` does; it always took the forward
+  base (#274). Affects only `--max-mismatch` above 0: on NovaSeq 16S at 1,
+  2.4% of merged read pairs change sequence. `dada`, `dada-pooled` and
+  `dada-pseudo` write `n0` on every ASV (pooled: the pool's value, as R), and
+  each merged record reports `prefer`. Dada JSONs without `n0` keep the forward
+  base and warn.
 - `--metrics-json` now breaks down the compare phase under
   `--birth-rule unoise` (#328). It was reported only as a total, all of it
   `unattributed`, with no screen/alignment split and no aligned count.
