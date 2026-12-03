@@ -1102,7 +1102,7 @@ pub struct MergePairsArgs {
     #[arg(long, help_heading = H_MERGE)]
     pub trim_overhang: bool,
 
-    /// Number of threads, used within each sample for dereplication
+    /// Number of samples to merge in parallel
     #[arg(long, default_value_t = 1, help_heading = H_PERF)]
     pub threads: usize,
 

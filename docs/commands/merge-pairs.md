@@ -101,7 +101,9 @@ concatenation spacer.
 
 ## Performance
 
-**`--threads`** (default 1) — used within each sample for dereplication.
+**`--threads`** (default 1) — samples merged in parallel. Each sample runs on
+one thread, so peak memory grows with the number of samples in flight, about
+0.1–0.2 GB each on NovaSeq 16S (#380).
 
 ## Output
 

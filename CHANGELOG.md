@@ -79,6 +79,11 @@ minor versions may carry breaking changes).
 
 ### Changed
 
+- `merge-pairs` dereplicates each sample on one thread (#380); `--threads`
+  sets how many samples run in parallel. The output is unchanged. At 48
+  threads, peak memory fell 10.9 → 4.8 GB on NovaSeq 16S, 6.5 → 2.6 GB on
+  NovaSeq ITS2 and 2.7 → 1.0 GB on MiSeq SOP, and wall time fell 35–60%.
+  Library: `merge_pairs::merge_sample` no longer takes a thread pool.
 - `remove-bimera-denovo` skips the alignments that cannot change a bimera
   call, for all three methods (#375). Each parent's left/right overlap is
   bounded from exact runs on the band's diagonals, and a call stops once it is
