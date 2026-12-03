@@ -103,8 +103,8 @@ concatenation spacer.
 ## Performance
 
 **`--threads`** (default 1) — samples merged in parallel. Each sample runs on
-one thread, so peak memory grows with the number of samples in flight, about
-0.1–0.2 GB each on NovaSeq 16S (#380).
+one thread, so `--threads` is also the number of samples in memory at once:
+about 10 MB each on NovaSeq 16S (0.3 GB at 48 threads; #380).
 
 ## Output
 
