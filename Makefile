@@ -86,13 +86,13 @@ clippy-x86:
 test:
 	cargo test --profile test-opt $(FEAT) $(ARGS)
 
-## docs-serve: live-reload mkdocs site
+## docs-serve: live-reload docs site (Zensical)
 docs-serve:
-	mkdocs serve
+	zensical serve
 
-## docs-build: build static mkdocs site
+## docs-build: build static docs site (Zensical)
 docs-build:
-	mkdocs build
+	zensical build
 
 clean:
 	cargo clean

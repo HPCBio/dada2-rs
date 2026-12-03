@@ -1,6 +1,7 @@
 site_name: dada2-rs
 site_description: An experimental Rust implementation of DADA2
 site_author: HPCBio
+site_url: https://dada2-rs.readthedocs.io/en/latest/
 repo_url: https://github.com/HPCBio/dada2-rs
 repo_name: HPCBio/dada2-rs
 edit_uri: edit/main/docs/
@@ -29,13 +30,11 @@ theme:
 markdown_extensions:
   - admonition
   - tables
-  - attr_list
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
-  - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.arithmatex:

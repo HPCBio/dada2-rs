@@ -2,7 +2,7 @@
 /data
 /target
 
-# mkdocs build output (site_dir default; ReadTheDocs builds from source).
+# docs build output (zensical site_dir default; ReadTheDocs builds from source).
 /site/
 notes/Chat*
 # Unsent drafts — keep local until the wording is settled.
