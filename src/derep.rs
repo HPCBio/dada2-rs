@@ -181,12 +181,7 @@ impl PartialDerep {
         // disagreeing with R; the lexical tie-break closes the remaining gap
         // for equal-abundance uniques. (Total order on distinct sequences, so
         // sort stability is irrelevant.)
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| {
-            self.counts[b]
-                .cmp(&self.counts[a])
-                .then_with(|| self.seq_order[a].cmp(&self.seq_order[b]))
-        });
+        let order = abundance_order(&self.counts, &self.seq_order);
 
         // Apply the permutation to uniques and quals; remap each `map`
         // entry from old → new index.
@@ -213,6 +208,70 @@ impl PartialDerep {
             map,
         }
     }
+}
+
+/// Unique indices in [`Derep`] order: count descending, ties by sequence.
+fn abundance_order<S: AsRef<[u8]>>(counts: &[u64], seqs: &[S]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..counts.len()).collect();
+    order.sort_by(|&a, &b| {
+        counts[b]
+            .cmp(&counts[a])
+            .then_with(|| seqs[a].as_ref().cmp(seqs[b].as_ref()))
+    });
+    order
+}
+
+/// What `merge-pairs` needs from a re-dereplication: each read's unique index,
+/// in [`Derep`] order, and the number of uniques.
+pub struct DerepMap {
+    pub map: Vec<usize>,
+    pub n_uniques: usize,
+}
+
+/// Single-threaded, map-only [`dereplicate`]: the same `map` and unique count,
+/// without quality sums or a second copy of each sequence. `merge-pairs`
+/// already runs samples in parallel; the parallel fold and the quality sums
+/// set its peak memory (#380).
+pub fn dereplicate_map<R: io::Read>(reader: R, verbose: bool) -> io::Result<DerepMap> {
+    let mut fastq_reader = fastq::io::Reader::new(BufReader::new(reader));
+    let mut seq_to_idx: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut counts: Vec<u64> = Vec::new();
+    let mut map: Vec<usize> = Vec::new();
+    let mut record = fastq::Record::default();
+    while fastq_reader.read_record(&mut record)? > 0 {
+        let seq = record.sequence();
+        let idx = match seq_to_idx.get(seq) {
+            Some(&i) => i,
+            None => {
+                let i = counts.len();
+                seq_to_idx.insert(seq.to_vec(), i);
+                counts.push(0);
+                i
+            }
+        };
+        counts[idx] += 1;
+        map.push(idx);
+    }
+    let n = counts.len();
+    let mut seqs: Vec<Vec<u8>> = vec![Vec::new(); n];
+    for (seq, i) in seq_to_idx {
+        seqs[i] = seq;
+    }
+    let mut old_to_new = vec![0usize; n];
+    for (new_idx, &old_idx) in abundance_order(&counts, &seqs).iter().enumerate() {
+        old_to_new[old_idx] = new_idx;
+    }
+    for m in &mut map {
+        *m = old_to_new[*m];
+    }
+    if verbose {
+        eprintln!(
+            "[derep] {} raw sequences -> {} unique sequences",
+            map.len(),
+            n
+        );
+    }
+    Ok(DerepMap { map, n_uniques: n })
 }
 
 /// Records assigned to each thread per chunk — total chunk size scales with thread count.
@@ -616,5 +675,40 @@ mod tests {
     #[should_panic(expected = "overflows u32")]
     fn pooled_qual_sum_overflow_panics() {
         pool(&[sample(&[("AAAA", 1, u32::MAX)]), sample(&[("AAAA", 1, 1)])]);
+    }
+
+    /// `merge-pairs` relies on this: its map-only derep must reproduce the unique
+    /// indices of the parallel one that `dada` ran (#380). 50k reads span two
+    /// chunks at 4 threads; equal-count uniques exercise the tie-break.
+    #[test]
+    fn map_only_matches_parallel() {
+        let mut fq = Vec::new();
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in 0..50_000u32 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            // ~2,000 distinct sequences, ~25 reads each.
+            let k = (x >> 33) % 2_000;
+            let len = 20 + (k % 16) as usize;
+            let seq: Vec<u8> = (0..len)
+                .map(|j| b"ACGT"[((k >> (j % 11)) & 3) as usize])
+                .collect();
+            let qual: Vec<u8> = (0..len).map(|j| b'!' + ((x >> j) % 41) as u8).collect();
+            fq.extend_from_slice(format!("@r{i}\n").as_bytes());
+            fq.extend_from_slice(&seq);
+            fq.extend_from_slice(b"\n+\n");
+            fq.extend_from_slice(&qual);
+            fq.push(b'\n');
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let par = dereplicate(&fq[..], 33, &pool, false).unwrap();
+        let ser = dereplicate_map(&fq[..], false).unwrap();
+        assert!(par.uniques.len() > 1_000 && par.uniques.len() < 50_000);
+        assert_eq!(par.uniques.len(), ser.n_uniques);
+        assert_eq!(par.map, ser.map);
     }
 }

@@ -66,7 +66,8 @@ dada runs came from, re-dereplicated here to recover the read → unique map.
 **`--sample-names`** — comma-separated sample names, one per input set, in
 `--fwd-dada` order; defaults to the `--fwd-dada` filename stems.
 
-**`--phred-offset`** — 33 for Sanger / Illumina 1.8+, 64 for Illumina 1.3–1.7.
+**`--phred-offset`** — ignored. Merging uses only each read's unique index, not
+its quality scores (#380); the flag is accepted so existing scripts still run.
 
 ## Merging
 
@@ -101,7 +102,9 @@ concatenation spacer.
 
 ## Performance
 
-**`--threads`** (default 1) — used within each sample for dereplication.
+**`--threads`** (default 1) — samples merged in parallel. Each sample runs on
+one thread, so `--threads` is also the number of samples in memory at once:
+about 10 MB each on NovaSeq 16S (0.3 GB at 48 threads; #380).
 
 ## Output
 
