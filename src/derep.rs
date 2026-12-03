@@ -215,6 +215,37 @@ impl PartialDerep {
     }
 }
 
+/// Single-threaded [`dereplicate`]: streams records into one accumulator, with
+/// no chunk buffer and no per-worker partials. Output is identical, since the
+/// final order is a total order. For callers that already parallelise across
+/// samples (`merge-pairs`): on NovaSeq 16S the parallel fold cost 4.5× the
+/// per-sample memory for no speed (#380).
+pub fn dereplicate_serial<R: io::Read>(
+    reader: R,
+    phred_offset: u8,
+    verbose: bool,
+) -> io::Result<Derep> {
+    let mut fastq_reader = fastq::io::Reader::new(BufReader::new(reader));
+    let mut acc = PartialDerep::new();
+    let mut record = fastq::Record::default();
+    while fastq_reader.read_record(&mut record)? > 0 {
+        acc.add_record(
+            record.sequence().to_vec(),
+            record.quality_scores(),
+            phred_offset,
+        );
+    }
+    let derep = acc.into_derep();
+    if verbose {
+        eprintln!(
+            "[derep] {} raw sequences -> {} unique sequences",
+            derep.map.len(),
+            derep.uniques.len()
+        );
+    }
+    Ok(derep)
+}
+
 /// Records assigned to each thread per chunk — total chunk size scales with thread count.
 const RECORDS_PER_THREAD: usize = 10_000;
 
@@ -616,5 +647,41 @@ mod tests {
     #[should_panic(expected = "overflows u32")]
     fn pooled_qual_sum_overflow_panics() {
         pool(&[sample(&[("AAAA", 1, u32::MAX)]), sample(&[("AAAA", 1, 1)])]);
+    }
+
+    /// `merge-pairs` relies on this: its serial derep must reproduce the unique
+    /// indices of the parallel one that `dada` ran (#380). 50k reads span two
+    /// chunks at 4 threads; equal-count uniques exercise the tie-break.
+    #[test]
+    fn serial_matches_parallel() {
+        let mut fq = Vec::new();
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in 0..50_000u32 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            // ~2,000 distinct sequences, ~25 reads each.
+            let k = (x >> 33) % 2_000;
+            let len = 20 + (k % 16) as usize;
+            let seq: Vec<u8> = (0..len)
+                .map(|j| b"ACGT"[((k >> (j % 11)) & 3) as usize])
+                .collect();
+            let qual: Vec<u8> = (0..len).map(|j| b'!' + ((x >> j) % 41) as u8).collect();
+            fq.extend_from_slice(format!("@r{i}\n").as_bytes());
+            fq.extend_from_slice(&seq);
+            fq.extend_from_slice(b"\n+\n");
+            fq.extend_from_slice(&qual);
+            fq.push(b'\n');
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let par = dereplicate(&fq[..], 33, &pool, false).unwrap();
+        let ser = dereplicate_serial(&fq[..], 33, false).unwrap();
+        assert!(par.uniques.len() > 1_000 && par.uniques.len() < 50_000);
+        assert_eq!(par.uniques, ser.uniques);
+        assert_eq!(par.quals, ser.quals);
+        assert_eq!(par.map, ser.map);
     }
 }

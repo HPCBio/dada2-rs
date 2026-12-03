@@ -118,11 +118,9 @@ pub(crate) fn run_merge_pairs(args: cli::MergePairsArgs) -> io::Result<()> {
         verbose,
     };
 
-    // Samples are independent, so merge them in parallel across the pool
-    // (each sample is mostly serial internally, so across-sample fan-out
-    // is what saturates cores). `collect` preserves input order, so the
-    // output is identical to a serial run. Nested rayon (merge_sample ->
-    // dereplicate also installs on this pool) runs inline + work-steals.
+    // Samples are independent and serial inside (#380), so across-sample
+    // fan-out is the only parallelism. `collect` preserves input order, so
+    // the output is identical to a serial run.
     let results: Vec<merge_pairs::SampleMergeResult> = pool.install(|| {
         (0..n)
             .into_par_iter()
@@ -137,7 +135,6 @@ pub(crate) fn run_merge_pairs(args: cli::MergePairsArgs) -> io::Result<()> {
                     &fwd_fastq[i],
                     &rev_fastq[i],
                     &params,
-                    &pool,
                 )?;
                 if verbose {
                     eprintln!(

@@ -21,11 +21,10 @@
 //!
 //! ## Unique-index ordering guarantee
 //!
-//! `dereplicate()` returns uniques sorted by abundance descending (stable;
-//! ties keep first-seen order) — matching R `derepFastq` ordering. The
-//! chunk-parallel fold/reduce that builds the unique set runs in
-//! deterministic order, so re-dereplicating the same FASTQ file yields
-//! identical unique indices, regardless of thread count.  No need to save
+//! `dereplicate()` returns uniques sorted by abundance descending, ties by
+//! sequence — matching R `derepFastq` ordering. That order is total, so the
+//! serial re-dereplication here ([`dereplicate_serial`]) yields the same
+//! unique indices as the thread-parallel one `dada` used.  No need to save
 //! a separate derep JSON: the dada JSON's `map` field references unique
 //! indices that re-derepping the source FASTQ will reproduce exactly.
 //!
@@ -41,7 +40,7 @@ use std::path::Path;
 use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 
-use crate::derep::dereplicate;
+use crate::derep::dereplicate_serial;
 use crate::misc::WithPath;
 use crate::misc::{intstr, nt_decode};
 use crate::nwalign::{AlignBuffers, align_endsfree_with_buf};
@@ -461,7 +460,6 @@ pub fn merge_sample(
     fwd_fastq_path: &Path,
     rev_fastq_path: &Path,
     params: &MergeParams,
-    pool: &rayon::ThreadPool,
 ) -> io::Result<SampleMergeResult> {
     // ---- Load dada JSONs (plain or gzip-compressed) ----
     // Accept "dada" (independent), "dada-pooled", and "dada-pseudo" — same schema.
@@ -520,33 +518,29 @@ pub fn merge_sample(
     };
 
     let fwd_derep = if is_gz(fwd_fastq_path) {
-        dereplicate(
+        dereplicate_serial(
             MultiGzDecoder::new(File::open(fwd_fastq_path)?),
             params.phred_offset,
-            pool,
             params.verbose,
         )?
     } else {
-        dereplicate(
+        dereplicate_serial(
             File::open(fwd_fastq_path)?,
             params.phred_offset,
-            pool,
             params.verbose,
         )?
     };
 
     let rev_derep = if is_gz(rev_fastq_path) {
-        dereplicate(
+        dereplicate_serial(
             MultiGzDecoder::new(File::open(rev_fastq_path)?),
             params.phred_offset,
-            pool,
             params.verbose,
         )?
     } else {
-        dereplicate(
+        dereplicate_serial(
             File::open(rev_fastq_path)?,
             params.phred_offset,
-            pool,
             params.verbose,
         )?
     };
