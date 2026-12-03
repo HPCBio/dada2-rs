@@ -15,6 +15,16 @@ It is schema-tolerant across the artifacts dada2-rs emits, auto-detected per inp
                          (sequences[] + per-sample counts[][]; the latter is the
                          chimera-filtered final table).
   * merge-pairs        : a merged `.json` (samples[].merged[], accept-filtered).
+  * R long CSV         : `sequence,sample,count` (`.csv` or `.csv.gz`), as written
+                         by dev/benchmark/run_dada2_pooled.R and
+                         dev/concordance/write_reference.R.
+
+With --per-sample, sample names are normalised on both sides by stripping a
+FASTQ/FASTA extension (R names samples by file, we name them by stem), and the
+run exits 2 if a sample with reads on one side is missing from the other.
+Per-sample mode also reports two count-level numbers over the union of nonzero
+(sample, sequence) cells: "cells identical" (equal counts) and "reads placed
+differently" (sum |a - b| / (total_a + total_b)).
 
 Usage:
   compare_asvs.py --baseline LABEL=PATH --compare LABEL=PATH [--compare LABEL=PATH ...]
@@ -29,6 +39,10 @@ Examples:
   # final chimera-filtered tables (seqtab JSONs)
   compare_asvs.py --baseline k5=seqtab.nonchim.k5.json --compare k8=seqtab.nonchim.k8.json
 
+  # per-sample control against R (pool=FALSE), final tables
+  compare_asvs.py --per-sample --no-hamming --baseline R=seqtab_nochim_R.csv \
+      --compare rs=seqtab_nochim.json
+
   # merged amplicons, drop low-abundance noise, machine-readable out
   compare_asvs.py --baseline a=merged_a.json --compare b=merged_b.json \
       --min-abundance 10 --json report.json
@@ -37,8 +51,11 @@ Pure stdlib; no dependencies.
 """
 
 import argparse
+import csv
+import gzip
 import json
 import os
+import re
 import statistics
 import sys
 from glob import glob
@@ -81,7 +98,7 @@ def _accumulate(acc, seq, abundance, birth=None):
             e["birth"] = birth
 
 
-def _load_one_json(path, acc, per_sample=False):
+def _load_one_json(path, acc, per_sample=False, samples=None):
     """Add one JSON file's ASVs to acc. Returns the detected kind."""
     with open(path) as fh:
         d = json.load(fh)
@@ -94,7 +111,9 @@ def _load_one_json(path, acc, per_sample=False):
         return None
 
     if tag in ("dada", "dada-pooled"):
-        smp = (d.get("sample") or os.path.basename(path)) if per_sample else None
+        smp = normalize_sample(d.get("sample") or os.path.basename(path)) if per_sample else None
+        if samples is not None and smp is not None:
+            samples.add(smp)
         for a in d.get("asvs", []):
             s = a.get("sequence")
             if s:
@@ -113,6 +132,9 @@ def _load_one_json(path, acc, per_sample=False):
                     totals[j] += c
         if per_sample:
             for smp, row in zip(d.get("samples", []), counts):
+                smp = normalize_sample(smp)
+                if samples is not None:
+                    samples.add(smp)
                 for s, c in zip(seqs, row):
                     if s and c:
                         _accumulate(acc, key_of(smp, s), c)
@@ -125,6 +147,10 @@ def _load_one_json(path, acc, per_sample=False):
     if tag == "merge-pairs":
         for samp in d.get("samples", []):
             smp = (samp.get("sample") or samp.get("name")) if per_sample else None
+            if smp is not None:
+                smp = normalize_sample(smp)
+                if samples is not None:
+                    samples.add(smp)
             for m in samp.get("merged", []):
                 s = m.get("sequence")
                 if s and m.get("accept", False):
@@ -137,10 +163,42 @@ def _load_one_json(path, acc, per_sample=False):
     )
 
 
-def load_run(path, per_sample=False):
+_SAMPLE_EXT_RE = re.compile(r"\.(fastq|fq|fasta|fas|fa)(\.gz)?$")
+
+
+def normalize_sample(name):
+    """Strip a FASTQ/FASTA extension: R names samples by file
+    (`F3D0_F_filt.fastq.gz`), dada2-rs by stem (`F3D0_F_filt`)."""
+    return _SAMPLE_EXT_RE.sub("", name)
+
+
+def is_r_table(path):
+    return path.endswith(".csv") or path.endswith(".csv.gz")
+
+
+def load_r_table(path, acc, per_sample=False, samples=None):
+    """Add an R long CSV (`sequence,sample,count`) to acc. Sequences are
+    upper-cased; zero-count rows still declare their sample."""
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", newline="") as fh:
+        for row in csv.DictReader(fh):
+            smp = normalize_sample(row["sample"])
+            if samples is not None:
+                samples.add(smp)
+            c = int(float(row["count"]))
+            if c:
+                seq = row["sequence"].strip().upper()
+                _accumulate(acc, key_of(smp if per_sample else None, seq), c)
+    return "r-table"
+
+
+def load_run(path, per_sample=False, samples=None):
     """Load a run from a file or a directory of per-sample dada JSONs.
-    Returns (asv_map, kind)."""
+    Returns (asv_map, kind). If `samples` is a set, every sample the input
+    declares (normalised, including samples with no ASVs) is added to it."""
     acc = {}
+    if is_r_table(path):
+        return acc, load_r_table(path, acc, per_sample, samples)
     if os.path.isdir(path):
         files = sorted(glob(os.path.join(path, "*.json"))
                        + glob(os.path.join(path, "*.json.gz")))
@@ -150,13 +208,13 @@ def load_run(path, per_sample=False):
         for f in files:
             if f.endswith(".gz"):
                 raise ValueError(f"{f}: gzipped input not supported; gunzip first")
-            kinds.add(_load_one_json(f, acc, per_sample))
+            kinds.add(_load_one_json(f, acc, per_sample, samples))
         kinds.discard(None)
         if not kinds:
             raise ValueError(f"{path}: directory holds only a --pooled-record, no per-sample JSONs")
         kind = kinds.pop() if len(kinds) == 1 else "mixed"
     else:
-        kind = _load_one_json(path, acc, per_sample)
+        kind = _load_one_json(path, acc, per_sample, samples)
         if kind is None:
             raise ValueError(f"{path}: a --pooled-record; pass the directory of per-sample JSONs instead")
     return acc, kind
@@ -170,6 +228,54 @@ def filter_min_abund(asv_map, min_abundance):
     if min_abundance <= 1:
         return asv_map
     return {s: e for s, e in asv_map.items() if e["abundance"] >= min_abundance}
+
+
+def cell_agreement(a, b):
+    """Count-level agreement between two {key: count} maps keyed by
+    (sample, sequence), over the union of nonzero cells.
+
+    cells_identical: fraction of those cells whose counts are equal.
+    reads_placed_differently: sum |a - b| / (total_a + total_b), so 0 means the
+    same reads in the same cells and 1 means no overlap at all.
+    """
+    keys = {k for k, c in a.items() if c} | {k for k, c in b.items() if c}
+    ta, tb = sum(a.values()), sum(b.values())
+    same = sum(1 for k in keys if a.get(k, 0) == b.get(k, 0))
+    l1 = sum(abs(a.get(k, 0) - b.get(k, 0)) for k in keys)
+    return {
+        "cells": len(keys),
+        "cells_identical": same / len(keys) if keys else 1.0,
+        "reads_a": ta,
+        "reads_b": tb,
+        "reads_placed_differently": l1 / (ta + tb) if ta + tb else 0.0,
+    }
+
+
+def counts_of(asv_map):
+    return {k: e["abundance"] for k, e in asv_map.items()}
+
+
+def samples_with_reads(counts):
+    return {sample_of(k) for k, c in counts.items() if c}
+
+
+def check_same_samples(label_a, a, declared_a, label_b, b, declared_b):
+    """Exit 2 if a sample with reads in one table is not declared in the other.
+
+    `a`/`b` are {key: count}; `declared_*` are the normalised sample names each
+    input lists. A naming mismatch would otherwise read as 0% of cells
+    identical. Samples with no reads are allowed to be absent, because R's long
+    CSV writes nonzero rows only and so cannot declare an empty sample.
+    """
+    oa = sorted(samples_with_reads(a) - declared_b)
+    ob = sorted(samples_with_reads(b) - declared_a)
+    if not oa and not ob:
+        return
+    print(f"ERROR: sample names differ after normalisation: "
+          f"{len(oa)} with reads in {label_a} but not in {label_b} (e.g. {oa[:3]}), "
+          f"{len(ob)} with reads in {label_b} but not in {label_a} (e.g. {ob[:3]}).",
+          file=sys.stderr)
+    sys.exit(2)
 
 
 def abundance_summary(asv_map, seqs):
@@ -273,6 +379,8 @@ def compare(baseline, base_map, other_label, other_map, do_hamming, n_examples,
             f"only_{other_label}": abundance_summary(other_map, only_other),
         },
     }
+    if per_sample:
+        result["cells"] = cell_agreement(counts_of(base_map), counts_of(other_map))
     if per_sample and (only_base or only_other):
         pairs, ub, uo = flip_pairs(base_map, other_map, only_base, only_other)
         dh = [p["hamming"] for p in pairs]
@@ -357,7 +465,8 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     blabel, bpath = args.baseline
-    base_map, bkind = load_run(bpath, args.per_sample)
+    bsamples = set()
+    base_map, bkind = load_run(bpath, args.per_sample, bsamples)
     base_map = filter_min_abund(base_map, args.min_abundance)
 
     report = {
@@ -368,9 +477,14 @@ def main(argv=None):
     }
 
     for olabel, opath in args.compare:
-        omap, okind = load_run(opath, args.per_sample)
+        osamples = set()
+        omap, okind = load_run(opath, args.per_sample, osamples)
+        if args.per_sample:
+            check_same_samples(blabel, counts_of(base_map), bsamples,
+                               olabel, counts_of(omap), osamples)
         omap = filter_min_abund(omap, args.min_abundance)
-        if okind != bkind:
+        # An R table is a seqtab in another format, so that pairing is expected.
+        if okind != bkind and {okind, bkind} != {"seqtab", "r-table"}:
             print(f"WARNING: {olabel} kind={okind} differs from baseline kind={bkind}; "
                   f"comparing anyway by sequence.", file=sys.stderr)
         report["comparisons"].append(
@@ -397,6 +511,11 @@ def _print_report(report, blabel):
         print(f"\n{ol} ({c['other_n']} ASVs) vs {blabel} ({c['baseline_n']}):")
         print(f"  shared={c['shared']}  only_{blabel}={c[f'only_{blabel}']}  "
               f"only_{ol}={c[f'only_{ol}']}  churn={c['churn']}")
+        if "cells" in c:
+            x = c["cells"]
+            print(f"  cells identical {x['cells_identical']:.4%} of {x['cells']}  "
+                  f"reads placed differently {x['reads_placed_differently']:.4%}  "
+                  f"(reads {blabel} {x['reads_a']}, {ol} {x['reads_b']})")
         ab_b = c["abundance"][f"only_{blabel}"]
         ab_o = c["abundance"][f"only_{ol}"]
         print(f"  only_{blabel} abundance: n={ab_b['n']} <10={ab_b['lt10']} "
