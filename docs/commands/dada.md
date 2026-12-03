@@ -195,6 +195,12 @@ absent from a given sample's file. `nearest` is found after denoising (a k-mer
 screen, then one alignment per candidate) and is omitted when there is a single
 ASV.
 
+**`n0`** ([#274](https://github.com/HPCBio/dada2-rs/issues/274)) — reads with
+no substitutions against the ASV, as R's `clustering$n0`, from a final gapped
+alignment of each correct member to its centre. Under `dada-pooled` it is the
+pooled cluster's value in every sample, as R reports it. `merge-pairs` uses it
+to choose the base at an overlap mismatch.
+
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 

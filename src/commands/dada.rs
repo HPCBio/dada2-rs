@@ -2460,6 +2460,9 @@ fn write_cluster_trace(
 struct AsvEntry {
     sequence: String,
     abundance: u32,
+    /// Reads with no substitutions against the ASV (R `clustering$n0`); for
+    /// a `dada-pooled` sample, the pooled cluster's, as R reports it (#386).
+    n0: u32,
     birth_type: String,
     birth_pval: f64,
     birth_fold: f64,
@@ -2504,6 +2507,7 @@ fn asv_entry_from_cluster(ci: usize, cluster: &dada::ClusterSummary, abundance: 
             .map(|&b| misc::nt_decode(b) as char)
             .collect(),
         abundance,
+        n0: cluster.n0,
         birth_type: birth_type_str(&cluster.birth_type).to_string(),
         birth_pval: cluster.birth_pval,
         birth_fold: cluster.birth_fold,

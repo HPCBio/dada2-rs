@@ -134,6 +134,9 @@ pub struct MergeParams {
 #[derive(Deserialize)]
 struct AsvJson {
     sequence: String,
+    /// R's `clustering$n0`; absent in dada JSONs from before #386.
+    #[serde(default)]
+    n0: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +174,10 @@ pub struct MergedPair {
     pub nmismatch: u32,
     /// Indel positions in the overlap region.
     pub nindel: u32,
+    /// Strand used in the overlap, as R's `prefer`: 1 = forward, 2 = reverse
+    /// (its ASV has more reads with no substitutions, `n0`; #386). `null`
+    /// for a concatenation, a pair with no overlap, or a dada JSON without `n0`.
+    pub prefer: Option<u8>,
     /// Whether this merge met all acceptance criteria.
     pub accept: bool,
     /// True when the sequence was produced by concatenation rather than an
@@ -256,10 +263,19 @@ fn analyze_overlap(al0: &[u8], al1: &[u8]) -> Option<(u32, u32, u32, usize, usiz
     Some((nmatch, nmismatch, nindel, left, right))
 }
 
+/// R `mergePairs`' `prefer` (`R/paired.R`): 2 (reverse) only when the reverse
+/// ASV has strictly more `n0` than the forward one, else 1; `None` without `n0`.
+fn prefer_strand(fwd_n0: Option<u32>, rev_n0: Option<u32>) -> Option<u8> {
+    match (fwd_n0, rev_n0) {
+        (Some(f), Some(r)) => Some(if r > f { 2 } else { 1 }),
+        _ => None,
+    }
+}
+
 /// Assemble the merged amplicon sequence from the alignment.
 ///
-/// `prefer_fwd = true` (R's default `prefer = 1`) uses the forward strand in
-/// the overlap region.
+/// `prefer_fwd` picks the strand whose base is kept at an overlap mismatch:
+/// R's `prefer = 1` (forward) unless the reverse ASV has more `n0` (#386).
 ///
 /// Without `trim_overhang`:
 /// - fwd bases before the overlap are included (fwd prefix).
@@ -575,6 +591,18 @@ pub fn merge_sample(
         ));
     }
 
+    let has_n0 = |d: &DadaJsonInput| d.asvs.iter().all(|a| a.n0.is_some());
+    if params.max_mismatch > 0
+        && !params.just_concatenate
+        && !(has_n0(&fwd_dada) && has_n0(&rev_dada))
+    {
+        eprintln!(
+            "[merge-pairs] warning: sample '{sample_name}': dada JSON has no ASV n0 (made \
+             before #386); overlap mismatches take the forward base, where R would take \
+             the strand with more n0. Re-run dada to match R."
+        );
+    }
+
     // ---- Count (fwd_asv, rev_asv) pairs ----
     let (pair_counts, total_pairs) = count_pairs(&fwd_derep.map, &rev_derep.map, fwd_map, rev_map);
 
@@ -594,6 +622,7 @@ pub fn merge_sample(
         nmatch: 0,
         nmismatch: 0,
         nindel: 0,
+        prefer: None,
         accept: true,
         concatenated: true,
     };
@@ -628,6 +657,7 @@ pub fn merge_sample(
                         nmatch: 0,
                         nmismatch: 0,
                         nindel: 0,
+                        prefer: None,
                         accept: false,
                         concatenated: false,
                     });
@@ -637,6 +667,7 @@ pub fn merge_sample(
         };
 
         let accept = accepts(nmatch, nmismatch, nindel, params);
+        let prefer = prefer_strand(fwd_dada.asvs[*fi].n0, rev_dada.asvs[*ri].n0);
 
         // Rescue pairs that overlapped but failed the acceptance criteria by
         // concatenating them (takes precedence over return_rejects).
@@ -658,7 +689,7 @@ pub fn merge_sample(
                 ov_left,
                 ov_right,
                 params.trim_overhang,
-                true,
+                prefer != Some(2),
             )
         } else {
             String::new()
@@ -672,6 +703,7 @@ pub fn merge_sample(
             nmatch,
             nmismatch,
             nindel,
+            prefer,
             accept,
             concatenated: false,
         });
@@ -831,5 +863,27 @@ mod merge_scoring_tests {
             "one indel within maxMismatch 1"
         );
         assert!(!accepts(20, 1, 1, &params(1)), "mismatch + indel = 2 > 1");
+    }
+
+    #[test]
+    fn prefer_strand_matches_r() {
+        assert_eq!(prefer_strand(Some(5), Some(6)), Some(2));
+        assert_eq!(prefer_strand(Some(6), Some(5)), Some(1));
+        assert_eq!(prefer_strand(Some(5), Some(5)), Some(1)); // tie: forward, as R
+        assert_eq!(prefer_strand(None, Some(5)), None);
+    }
+
+    /// At an overlap mismatch the merged base comes from the preferred strand (#386).
+    #[test]
+    fn mismatch_base_follows_prefer() {
+        // Full 32 bp overlap with one mismatch at position 16 (A vs T).
+        let f = "GATCCTAGGCTTACGAAGTCCATGGTACCGTA";
+        let r = "GATCCTAGGCTTACGATGTCCATGGTACCGTA";
+        let mut buf = AlignBuffers::new();
+        let (_, nmis, _, left, right) = align_pair(f, r, 1, &mut buf).unwrap();
+        assert_eq!(nmis, 1);
+        let fwd = build_merged(&buf.al0, &buf.al1, left, right, false, true);
+        let rev = build_merged(&buf.al0, &buf.al1, left, right, false, false);
+        assert_eq!((fwd.as_str(), rev.as_str()), (f, r));
     }
 }

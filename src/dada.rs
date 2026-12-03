@@ -338,6 +338,10 @@ pub struct ClusterSummary {
     /// Hamming distance from this cluster's center to its birth-parent's
     /// center at the time of budding (0 for the initial cluster).
     pub birth_hamming: u32,
+    /// Reads of the `correct` members with no substitutions against the
+    /// center: R's `clustering$n0`. `merge-pairs` uses it to pick the strand
+    /// at an overlap mismatch (#386).
+    pub n0: u32,
     /// The nearest other final cluster; `Some` only with
     /// `DadaParams::lineage` and at least two clusters.
     pub nearest: Option<Nearest>,
@@ -731,9 +735,25 @@ pub fn dada_uniques_cached(
         }
     }
 
+    // The final-subs pass aligns every raw to its cluster center (R's
+    // `FinalSubsParallel`), for aux outputs and indel events. n0 needs the same
+    // alignments, for `correct` raws only: it reuses the pass when it ran.
+    let final_subs = (params.aux_outputs || params.indel_events)
+        .then(|| compute_final_subs(&b, &final_subs_align(params)));
+    let n0s = match final_subs.as_deref() {
+        Some(fs) => (0..b.clusters.len())
+            .map(|ci| cluster_n0(&b, ci, fs))
+            .collect(),
+        None => compute_n0s(&b, &final_subs_align(params)),
+    };
+    debug_assert!(
+        final_subs.is_none() || n0s == compute_n0s(&b, &final_subs_align(params)),
+        "compute_n0s disagrees with the final-subs pass"
+    );
+
     // ---- Build cluster summaries ----
     let nearest = params.lineage.then(|| nearest_clusters(&b, params));
-    let clusters = b
+    let clusters: Vec<ClusterSummary> = b
         .clusters
         .iter()
         .enumerate()
@@ -753,6 +773,7 @@ pub fn dada_uniques_cached(
                 .filter(|&&ri| b.raws[ri].correct)
                 .map(|&ri| b.raws[ri].reads)
                 .sum();
+            let n0 = n0s[ci];
             ClusterSummary {
                 sequence: bi.seq.clone(),
                 reads: bi.reads,
@@ -767,6 +788,7 @@ pub fn dada_uniques_cached(
                 birth_fold: bi.birth_fold,
                 birth_e: bi.birth_e,
                 birth_hamming: bi.birth_comp.hamming,
+                n0,
                 nearest: nearest.as_ref().and_then(|n| n[ci]),
             }
         })
@@ -774,8 +796,6 @@ pub fn dada_uniques_cached(
 
     // ---- Aux outputs (R DADA2 parity: $clustering, $birth_subs, $subqual,
     //      $clusterquals) ----
-    let final_subs = (params.aux_outputs || params.indel_events)
-        .then(|| compute_final_subs(&b, &final_subs_align(params)));
     let aux = params
         .aux_outputs
         .then(|| compute_aux(&b, params, final_subs.as_deref().unwrap(), has_quals));
@@ -982,6 +1002,57 @@ fn compute_aux(b: &B, params: &DadaParams, final_subs: &[Option<Sub>], has_quals
 /// For each Raw in `b`, align it against its cluster's center and store the
 /// resulting `Sub` indexed by `raw.index`. Raws not assigned to a cluster
 /// (none in current usage) get `None`. Parallel via Rayon.
+/// R's `clustering$n0` for cluster `ci`: reads of its `correct` members with
+/// zero substitutions against the center in the final-subs pass.
+fn cluster_n0(b: &B, ci: usize, final_subs: &[Option<Sub>]) -> u32 {
+    b.clusters[ci]
+        .raws
+        .iter()
+        .map(|&ri| &b.raws[ri])
+        .filter(|raw| raw.correct)
+        .filter(|raw| {
+            final_subs[raw.index as usize]
+                .as_ref()
+                .is_some_and(|s| s.nsubs() == 0)
+        })
+        .map(|raw| raw.reads)
+        .sum()
+}
+
+/// [`cluster_n0`] for every cluster without the full final-subs pass: aligns
+/// only `correct` non-center raws. The comparisons made while clustering can't
+/// stand in: a gapless comparison can count substitutions where the final,
+/// gapped alignment has only indels, and R counts n0 from the latter (#386).
+fn compute_n0s(b: &B, align: &AlignParams) -> Vec<u32> {
+    let items: Vec<(usize, usize)> = b
+        .clusters
+        .iter()
+        .enumerate()
+        .flat_map(|(ci, bi)| bi.raws.iter().map(move |&ri| (ci, ri)))
+        .filter(|&(ci, ri)| b.raws[ri].correct && b.clusters[ci].center != Some(ri))
+        .collect();
+    let zero: Vec<(usize, u32)> = items
+        .par_iter()
+        .map_init(AlignBuffers::new, |buf, &(ci, ri)| {
+            let center = &b.raws[b.clusters[ci]
+                .center
+                .expect("member of a centerless cluster")];
+            let sub = sub_new_with_buf(center, &b.raws[ri], align, buf);
+            let z = sub.is_some_and(|s| s.nsubs() == 0);
+            (ci, if z { b.raws[ri].reads } else { 0 })
+        })
+        .collect();
+    let mut n0: Vec<u32> = b
+        .clusters
+        .iter()
+        .map(|bi| bi.center.map_or(0, |c| b.raws[c].reads))
+        .collect();
+    for (ci, r) in zero {
+        n0[ci] += r;
+    }
+    n0
+}
+
 fn compute_final_subs(b: &B, align: &AlignParams) -> Vec<Option<Sub>> {
     // (cluster_idx, raw_idx) work items.
     let pairs: Vec<(usize, usize)> = b
