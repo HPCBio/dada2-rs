@@ -287,7 +287,9 @@ ASV sets, from `dev/compare_pseudo_vs_r.py`:
 | NovaSeq 16S (30 samples) | 19,655 | 19,465 / 0.9517 / 579 / 389 | **19,656 / 0.9998 / 1 / 2** |
 | PacBio HiFi (95 samples) | 1,905 | 1,890 / 0.9766 / 30 / 15 | **1,905 / 1.0000 / 0 / 0** |
 
-Per-sample counts, keyed by (sample, sequence). "Reads placed differently" is
+Per-sample counts, keyed by (sample, sequence), from the same command with
+`--per-sample`. "Cells identical" is the share of nonzero cells, in either
+table, whose counts are equal. "Reads placed differently" is
 Σ|our count − R's count| ÷ (our total + R's total):
 
 | Dataset | default: cells identical / reads placed differently | `--reestimate…`: cells identical / reads placed differently |
@@ -308,6 +310,9 @@ Per-sample counts, keyed by (sample, sequence). "Reads placed differently" is
   and on the same jobs they match R with identical ASV sets on all three
   datasets (420, 16,405 and 1,922 ASVs; ≥99.78% of cells identical). So the
   pseudo-mode difference comes from round 2's error model and nothing else.
+  The command is `dev/compare_asvs.py --per-sample --baseline
+  R=seqtab_nochim_R.csv --compare rs=seqtab_nochim.json`; without
+  `--per-sample` it gives the ASV-set counts.
 - **The MiSeq result reproduces the earlier one on a newer R build.** The
   post-chimera table above had our default at 409 vs R's 415 and the re-fit at
   416. Here (R 4.6.2, DADA2 1.42.0) they are 410 and 415.

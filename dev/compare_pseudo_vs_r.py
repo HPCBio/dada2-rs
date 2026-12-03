@@ -36,7 +36,8 @@ table-level agreement is what is available.
 
 Usage:
   compare_pseudo_vs_r.py --r-table seqtab_R.csv \
-      --default seqtab.default.json --reest seqtab.reest.json [--min-abundance N]
+      --default seqtab.default.json --reest seqtab.reest.json \
+      [--min-abundance N] [--per-sample]
 
   --r-table     R long CSV (`sequence,sample,count`), as written by
                 dev/benchmark/run_dada2_pooled.R or dev/concordance/write_reference.R.
@@ -44,25 +45,45 @@ Usage:
                 mask or redistribute a denoising difference.
   --default     our seqtab JSON from a normal dada-pseudo run
   --reest       our seqtab JSON from --reestimate-err-between-rounds
+  --per-sample  also compare per (sample, sequence) cell for all three pairs:
+                "cells identical" and "reads placed differently", defined in
+                compare_asvs.py (cell_agreement). Sample names are normalised
+                as there, and the run exits 2 if a sample with reads on
+                one side is missing from the other.
 
-Pure stdlib.
+Pure stdlib; imports the shared loaders from compare_asvs.py beside it.
 """
 
 import argparse
-import csv
 import gzip
 import json
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compare_asvs as ca  # noqa: E402
 
-def load_r_csv(path):
-    """{sequence: total count} from a long CSV."""
-    opener = gzip.open if path.endswith(".gz") else open
+
+def load_r_csv(path, per_sample=False, samples=None):
+    """{sequence: total count}, or {(sample, sequence) key: count} with
+    per_sample, from an R long CSV."""
+    acc = {}
+    ca.load_r_table(path, acc, per_sample, samples)
+    return ca.counts_of(acc)
+
+
+def seqtab_cells(d, samples=None):
+    """{(sample, sequence) key: count} from a loaded seqtab JSON."""
+    seqs = [s.upper() for s in d["sequences"]]
     out = {}
-    with opener(path, "rt", newline="") as fh:
-        for row in csv.DictReader(fh):
-            seq = row["sequence"].strip().upper()
-            out[seq] = out.get(seq, 0) + int(row["count"])
+    for smp, row in zip(d.get("samples", []), d.get("counts") or []):
+        smp = ca.normalize_sample(smp)
+        if samples is not None:
+            samples.add(smp)
+        for s, c in zip(seqs, row):
+            if c:
+                k = ca.key_of(smp, s)
+                out[k] = out.get(k, 0) + c
     return out
 
 
@@ -119,11 +140,21 @@ def main():
     ap.add_argument("--reest", required=True)
     ap.add_argument("--min-abundance", type=int, default=0,
                     help="Ignore ASVs with total count below this (advisory second view)")
+    ap.add_argument("--per-sample", action="store_true",
+                    help="Also report cells identical / reads placed differently per pair")
     args = ap.parse_args()
 
     r = load_r_csv(args.r_table)
-    dft, _ = load_rs_json(args.default)
-    rst, _ = load_rs_json(args.reest)
+    dft, dft_d = load_rs_json(args.default)
+    rst, rst_d = load_rs_json(args.reest)
+
+    cells = None
+    if args.per_sample:
+        sr, sd, ss = set(), set(), set()
+        cells = (load_r_csv(args.r_table, True, sr),
+                 seqtab_cells(dft_d, sd), seqtab_cells(rst_d, ss))
+        ca.check_same_samples("R", cells[0], sr, "default", cells[1], sd)
+        ca.check_same_samples("R", cells[0], sr, "reest", cells[2], ss)
 
     print("=" * 72)
     print("Does R's pool=\"pseudo\" resemble our default or our re-estimated arm?")
@@ -162,6 +193,16 @@ def main():
                 print("  -> AGAINST the re-fit hypothesis; R looks priors-only here.")
             print("  Relative test only: unrelated differences (alignment kernel,")
             print("  tie-breaks) displace both arms from R and are not controlled by it.")
+
+    if cells is not None:
+        cr, cd, cs = cells
+        print("\n--- per (sample, sequence) cell, all ASVs ---")
+        for nm, a, b in (("R vs default", cr, cd), ("R vs reest", cr, cs),
+                         ("default vs reest (our own gap)", cd, cs)):
+            x = ca.cell_agreement(a, b)
+            print(f"  {nm:<32} cells identical {x['cells_identical']:.4%} of "
+                  f"{x['cells']:<7} reads placed differently "
+                  f"{x['reads_placed_differently']:.4%}")
 
     # A sequence table carries no error-model provenance (samples / sequences /
     # counts only), so this cannot be checked from the inputs -- state it every
