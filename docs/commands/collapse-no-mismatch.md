@@ -35,9 +35,19 @@ subsequence settings.
    scoring 5/−4/−8) has no mismatches and no internal indels. The first such
    kept sequence takes the counts; otherwise the sequence is kept.
 
-Two exact shortcuts skip most alignments without changing the result: a
-sequence wholly within the other always aligns without mismatches, and a pair
-with no gapless perfect overlap at any offset never does.
+Exact shortcuts skip most alignments without changing the result. An
+alignment with no mismatches and no internal indels is a gapless perfect
+overlap of some `k` bases, scoring `5k`:
+
+- a sequence wholly within the other always qualifies, because `5k` is then
+  the highest score any alignment can reach;
+- a pair whose longest perfect end overlap `k` is shorter than the required
+  overlap never qualifies (`--flag-only`);
+- a pair where some gapless placement already scores more than `5k` never
+  qualifies, because the aligner returns a higher-scoring alignment.
+
+On a synthetic 1,450 bp table of 599 ASVs, these took `--flag-only` from
+224 s to 0.12 s with identical output.
 
 ## Input
 

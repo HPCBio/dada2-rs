@@ -53,18 +53,50 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Longest `k` (shorter than either sequence) where the last `k` bases of one
+/// equal the first `k` of the other: the longest gapless perfect overlap
+/// short of containment.
+fn longest_end_overlap(q: &[u8], r: &[u8]) -> usize {
+    (1..q.len().min(r.len()))
+        .rev()
+        .find(|&k| q[q.len() - k..] == r[..k] || r[r.len() - k..] == q[..k])
+        .unwrap_or(0)
+}
+
+/// Score of the gapless placement putting `q[i]` against `r[i + d]`, end gaps
+/// free. It is a valid alignment, so a lower bound on the optimum.
+fn diagonal_score(q: &[u8], r: &[u8], d: isize) -> i64 {
+    (0..q.len() as isize)
+        .filter_map(|i| {
+            let j = i + d;
+            (j >= 0 && (j as usize) < r.len()).then(|| q[i as usize] == r[j as usize])
+        })
+        .map(|eq| if eq { MATCH as i64 } else { MISMATCH as i64 })
+        .sum()
+}
+
 /// Does R's ends-free alignment of `q` against `r` have no mismatches and no
-/// internal indels? Returns the shift if so.
+/// internal indels? Returns the shift if so. `min_overlap` discards shifts
+/// with fewer aligned bases (`isShiftedPair`; 1 when collapsing).
 ///
-/// Two exact shortcuts skip the alignment. Containment is sufficient: an
-/// alignment scoring `MATCH * shorter length` is the maximum possible, and
-/// any alignment reaching it matches every base of the shorter sequence with
-/// no penalty. A gapless perfect overlap at some offset is necessary, so
-/// without one the pair cannot qualify.
-fn shift_alignment(q: &[u8], r: &[u8], aligner: Aligner, buf: &mut AlignBuffers) -> Option<Shift> {
+/// Exact shortcuts skip the alignment; derivations in
+/// `docs/commands/collapse-no-mismatch.md`. Containment is sufficient. A
+/// qualifying alignment is a gapless perfect overlap of some `k` bases scoring
+/// `MATCH * k`, so it needs `k >= min_overlap`, and it cannot be optimal when a
+/// gapless placement already scores more than `MATCH * k`.
+fn shift_alignment(
+    q: &[u8],
+    r: &[u8],
+    min_overlap: usize,
+    aligner: Aligner,
+    buf: &mut AlignBuffers,
+) -> Option<Shift> {
     let q_shorter = q.len() <= r.len();
     let (short, long) = if q_shorter { (q, r) } else { (r, q) };
     if let Some(p) = find(long, short) {
+        if short.len() < min_overlap {
+            return None;
+        }
         let tail = (long.len() - p - short.len()) as i64;
         let (left, right) = if q_shorter {
             (-(p as i64), -tail)
@@ -78,12 +110,35 @@ fn shift_alignment(q: &[u8], r: &[u8], aligner: Aligner, buf: &mut AlignBuffers)
             subsequence: true,
         });
     }
-    let perfect_overlap =
-        (1..short.len()).any(|k| q[q.len() - k..] == r[..k] || r[r.len() - k..] == q[..k]);
-    if !perfect_overlap {
+    let kmax = longest_end_overlap(q, r);
+    if kmax == 0 || kmax < min_overlap {
+        return None;
+    }
+    // Placements worth scoring: both ends aligned, and wherever either
+    // sequence's first SEED bases occur in the other.
+    const SEED: usize = 20;
+    let mut offsets = vec![0isize, r.len() as isize - q.len() as isize];
+    if let Some(p) = find(r, &q[..SEED.min(q.len())]) {
+        offsets.push(p as isize);
+    }
+    if let Some(p) = find(q, &r[..SEED.min(r.len())]) {
+        offsets.push(-(p as isize));
+    }
+    let bound = offsets
+        .iter()
+        .map(|&d| diagonal_score(q, r, d))
+        .max()
+        .unwrap_or(0);
+    if bound > MATCH as i64 * kmax as i64 {
         return None;
     }
 
+    aligned_shift(q, r, aligner, buf)
+}
+
+/// R's alignment of `q` against `r` and its shift, if it has no mismatches
+/// and no internal indels.
+fn aligned_shift(q: &[u8], r: &[u8], aligner: Aligner, buf: &mut AlignBuffers) -> Option<Shift> {
     let vectorized =
         matches!(aligner, Aligner::Vectorized) && q.len().max(r.len()) <= VECTORIZED_MAX_LEN;
     if vectorized {
@@ -239,7 +294,7 @@ pub fn collapse_no_mismatch(
                     if !prescreen(seqs[q], seqs[r], min_overlap) {
                         return None;
                     }
-                    shift_alignment(seqs[q], seqs[r], Aligner::Vectorized, buf).map(|s| (r, s))
+                    shift_alignment(seqs[q], seqs[r], 1, Aligner::Vectorized, buf).map(|s| (r, s))
                 })
                 .find_map_first(|x| x);
             match hit {
@@ -313,7 +368,7 @@ pub fn flag_shifts(
                 .iter()
                 .take_while(|&&p| tot[p] > tot[q])
                 .find_map(|&p| {
-                    shift_alignment(seqs[q], seqs[p], Aligner::Scalar, buf)
+                    shift_alignment(seqs[q], seqs[p], min_overlap, Aligner::Scalar, buf)
                         .filter(|s| {
                             s.overlap >= min_overlap && (include_subsequences || !s.subsequence)
                         })
@@ -382,6 +437,7 @@ mod tests {
         shift_alignment(
             q.as_bytes(),
             r.as_bytes(),
+            1,
             aligner,
             &mut AlignBuffers::new(),
         )
@@ -421,6 +477,57 @@ mod tests {
         let mut mm = REP.as_bytes()[5..].to_vec();
         mm[20] = if mm[20] == b'A' { b'C' } else { b'A' };
         assert!(check(std::str::from_utf8(&mm).unwrap(), REP, Aligner::Vectorized).is_none());
+    }
+
+    /// The shortcuts must agree with the alignment on every pair. Pairs are
+    /// related the ways real ASVs are: truncations, shifts, extensions and
+    /// point changes of one parent, plus unrelated sequences.
+    #[test]
+    fn shortcuts_never_change_the_answer() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+        let mut rng = SmallRng::seed_from_u64(310);
+        let base = |rng: &mut SmallRng, n: usize| -> Vec<u8> {
+            (0..n).map(|_| b"ACGT"[rng.gen_range(0..4)]).collect()
+        };
+        let mut buf = AlignBuffers::new();
+        let (mut n_shift, mut n_aligned) = (0, 0);
+        for _ in 0..4000 {
+            let len = rng.gen_range(30..160);
+            let parent = base(&mut rng, len);
+            let a = rng.gen_range(0..len / 3);
+            let b = rng.gen_range(2 * len / 3..len);
+            let mut child = parent[a..b].to_vec();
+            let ext = rng.gen_range(1..12);
+            match rng.gen_range(0..5) {
+                0 => child.splice(0..0, base(&mut rng, ext)).for_each(drop),
+                1 => child.extend(base(&mut rng, ext)),
+                2 => {
+                    let k = rng.gen_range(0..child.len());
+                    child[k] =
+                        b"ACGT"[(b"ACGT".iter().position(|&c| c == child[k]).unwrap() + 1) % 4];
+                }
+                3 => child = base(&mut rng, len),
+                _ => {}
+            }
+            if child == parent {
+                continue;
+            }
+            for aligner in [Aligner::Vectorized, Aligner::Scalar] {
+                for min_ov in [1, 20] {
+                    let fast = shift_alignment(&child, &parent, min_ov, aligner, &mut buf);
+                    let slow = aligned_shift(&child, &parent, aligner, &mut buf)
+                        .filter(|s| s.overlap >= min_ov);
+                    assert_eq!(fast.map(|s| s.overlap), slow.map(|s| s.overlap));
+                    n_shift += fast.is_some() as usize;
+                    n_aligned += 1;
+                }
+            }
+        }
+        // The instrument must see both outcomes.
+        assert!(
+            n_shift > 1000 && n_shift < n_aligned - 1000,
+            "{n_shift}/{n_aligned}"
+        );
     }
 
     #[test]
