@@ -136,7 +136,9 @@ fn display_input(path: &Path) -> String {
 ///
 /// On a tagged release build (HEAD == `v<CARGO_PKG_VERSION>` or
 /// `<CARGO_PKG_VERSION>`) this is the bare semver string; otherwise it is
-/// `<CARGO_PKG_VERSION>-<short-sha>`. See `build.rs`.
+/// `<CARGO_PKG_VERSION>-<short-sha>`. Either is followed by SemVer build
+/// metadata on a non-default build (`+cpu-native.profile-release-native`).
+/// See `build.rs`.
 pub const DADA2_RS_VERSION: &str = env!("DADA2_RS_VERSION_FULL");
 
 /// Wraps a serializable output with the dada2-rs command name and version.

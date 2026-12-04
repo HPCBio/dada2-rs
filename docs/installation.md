@@ -170,12 +170,13 @@ target/release/dada2-rs --version
 You should see the list of [subcommands](index.md#whats-implemented). Run
 `dada2-rs <subcommand> --help` for the full parameter set of any step.
 
-The version is `<release>-<commit>` for an untagged build, followed by a tag for
-each non-default build option, so outputs record how their binary was built:
-`+wfa` (the experimental WFA backend), `+native` or `+cpu=<name>` (an explicit
-`-C target-cpu`), and the Cargo profile when it is not `release`, e.g.
-`0.2.0-33fb7efb+wfa+native+release-native`. A default `cargo build --release`
-carries no tags.
+The version is `<release>-<commit>` for an untagged build, followed by SemVer
+build metadata naming each non-default build option, so outputs record how their
+binary was built: `wfa` (the experimental WFA backend), `cpu-<name>` (an explicit
+`-C target-cpu`), and `profile-<name>` when the Cargo profile is not `release`,
+e.g. `0.5.0-136752f5+wfa.cpu-native.profile-release-native`. Release binaries
+carry it too, e.g. `0.5.0+cpu-x86-64-v3.profile-release-native` on Linux x86-64.
+A default `cargo build --release` carries none.
 
 ## Next steps
 

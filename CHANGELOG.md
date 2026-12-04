@@ -79,6 +79,13 @@ minor versions may carry breaking changes).
 
 ### Changed
 
+- The version's build tags are now SemVer build metadata (#339): one `+`,
+  dot-separated, with the CPU target and profile labeled, e.g.
+  `0.5.0-136752f5+cpu-native.profile-release-native` (was
+  `+native+release-native`) and `+cpu-x86-64-v3` (was `+cpu=x86-64-v3`).
+  Tagged releases carry the tags too, so the release binaries report
+  `X.Y.Z+cpu-x86-64-v3.profile-release-native` (Linux x86-64) or
+  `X.Y.Z+profile-release-native`.
 - `merge-pairs` re-dereplicates each sample on one thread and keeps only the
   read → unique map (#380); `--threads` sets how many samples run in
   parallel. The output is unchanged. At 48 threads, peak memory fell

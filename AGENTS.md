@@ -45,7 +45,7 @@ git config core.hooksPath .githooks
 | `tests/` | CLI integration tests, one binary per area; shared helpers in `tests/common/mod.rs` |
 | `tests/fixtures/` | FASTQ fixtures and the committed error models learned from them |
 | `testdata/` | phiX reference genome |
-| `build.rs` | Computes `DADA2_RS_VERSION_FULL` (semver + git SHA on non-tag builds) |
+| `build.rs` | Computes `DADA2_RS_VERSION_FULL` (semver + git SHA on non-tag builds + build metadata) |
 
 ## JSON output conventions
 
@@ -54,9 +54,10 @@ All subcommand outputs are flat JSON objects tagged with `dada2_rs_command` and 
 ## Versioning
 
 `DADA2_RS_VERSION_FULL` is computed in `build.rs`:
-- Tagged release (`vX.Y.Z`) → bare `X.Y.Z`
+- Tagged release (`vX.Y.Z`) → `X.Y.Z`
 - Any other commit → `X.Y.Z-<8-char SHA>`
 - Docker / CI builds inject it via the `DADA2_RS_VERSION_FULL` environment variable so that `.git` is not required inside the container
+- Every build, tagged release or not, then gets SemVer build metadata for its non-default options (one `+`, dot-separated identifiers, formatter in `src/build_meta.rs`): `rmath-ppois`, `wfa`, `cpu-<target-cpu>`, `profile-<profile>` unless `release`/`debug`. Two binaries of one release can time 2x apart, so the build is recorded even on releases (#339). A default `cargo build --release` of a tag is bare `X.Y.Z`.
 
 ## Code conventions
 

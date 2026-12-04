@@ -44,3 +44,6 @@ pub mod single_pass;
 pub mod summary;
 pub mod taxonomy;
 pub mod wfa;
+
+#[cfg(test)]
+mod build_meta;
