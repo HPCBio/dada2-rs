@@ -59,9 +59,17 @@ def load_filter_trim(paths: list[Path], counts: dict[str, dict[str, int]]) -> No
 
 
 def _load_seqtab_rowsums(path: Path) -> dict[str, int]:
-    """Read a make-sequence-table or remove-bimera-denovo JSON and return
+    """Read a sequence-table JSON (any table-producing subcommand) and return
     {sample: row-sum} per sample."""
-    data = _unwrap(_open_json(path), {"make-sequence-table", "remove-bimera-denovo"})
+    data = _unwrap(
+        _open_json(path),
+        {
+            "make-sequence-table",
+            "remove-bimera-denovo",
+            "merge-sequence-tables",
+            "collapse-no-mismatch",
+        },
+    )
     out: dict[str, int] = {}
     for sample, row_counts in zip(data.get("samples", []), data.get("counts", [])):
         out[sample] = int(sum(row_counts))

@@ -520,8 +520,7 @@ fn read_query_sequences(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
             sequence_ids: Vec<String>,
         }
         let table: SeqTable =
-            read_tagged_json(path, &["make-sequence-table", "remove-bimera-denovo"])
-                .with_path(path)?;
+            read_tagged_json(path, dada2_rs::sequence_table::SEQTAB_COMMANDS).with_path(path)?;
         if table.sequences.len() != table.sequence_ids.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

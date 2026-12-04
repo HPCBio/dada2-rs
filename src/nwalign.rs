@@ -606,7 +606,7 @@ pub fn align_ends_with_buf(
 /// DADA2 scoring (match=5, mismatch=-4, gap_p=-8) cumulative scores can
 /// approach ±8·N, so longer inputs take the i32 path before overflow can
 /// distort the optimum. 3500 bp leaves ~10% headroom in i16 range.
-const VECTORIZED_MAX_LEN: usize = 3500;
+pub(crate) const VECTORIZED_MAX_LEN: usize = 3500;
 
 /// Score floor for cells outside the band or unreachable states. Far enough
 /// from `i32::MIN` that adding any penalty cannot wrap.

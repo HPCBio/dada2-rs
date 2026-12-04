@@ -303,9 +303,57 @@ pub enum OrderBy {
     None,
 }
 
+impl OrderBy {
+    /// Parse a CLI `--order-by` value; anything unrecognised is `None`.
+    pub fn from_cli(s: &str) -> Self {
+        match s {
+            "abundance" => OrderBy::Abundance,
+            "nsamples" => OrderBy::NSamples,
+            _ => OrderBy::None,
+        }
+    }
+}
+
+/// Reorder columns by decreasing total or prevalence. The sort is stable, so
+/// ties keep their input order, as R's `order(..., decreasing = TRUE)` does.
+pub fn order_columns(
+    sequences: Vec<String>,
+    counts: Vec<Vec<u64>>,
+    order_by: OrderBy,
+) -> (Vec<String>, Vec<Vec<u64>>) {
+    let nseq = sequences.len();
+    let key: Vec<u64> = match order_by {
+        OrderBy::None => return (sequences, counts),
+        OrderBy::Abundance => (0..nseq)
+            .map(|j| counts.iter().map(|row| row[j]).sum())
+            .collect(),
+        OrderBy::NSamples => (0..nseq)
+            .map(|j| counts.iter().filter(|row| row[j] > 0).count() as u64)
+            .collect(),
+    };
+    let mut order: Vec<usize> = (0..nseq).collect();
+    order.sort_by(|&a, &b| key[b].cmp(&key[a]));
+    let mut slots: Vec<Option<String>> = sequences.into_iter().map(Some).collect();
+    let sequences = order.iter().map(|&j| slots[j].take().unwrap()).collect();
+    let counts = counts
+        .into_iter()
+        .map(|row| order.iter().map(|&j| row[j]).collect())
+        .collect();
+    (sequences, counts)
+}
+
 // ---------------------------------------------------------------------------
 // Output type
 // ---------------------------------------------------------------------------
+
+/// Every `dada2_rs_command` whose output is a [`SequenceTable`]; readers of a
+/// table accept any of them.
+pub const SEQTAB_COMMANDS: &[&str] = &[
+    "make-sequence-table",
+    "remove-bimera-denovo",
+    "merge-sequence-tables",
+    "collapse-no-mismatch",
+];
 
 #[derive(Serialize, Deserialize)]
 pub struct SequenceTable {
@@ -315,6 +363,10 @@ pub struct SequenceTable {
     pub sequence_ids: Vec<String>,
     /// counts[i][j] = count for samples[i], sequences[j]
     pub counts: Vec<Vec<u64>>,
+    /// Input tables each sample came from, parallel to `samples`; set by
+    /// `merge-sequence-tables` and carried by every later table step (#311).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_sources: Option<Vec<Vec<String>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -364,33 +416,7 @@ pub fn make_sequence_table(
         }
     }
 
-    // Determine column order.
-    let col_order: Vec<usize> = match order_by {
-        OrderBy::None => (0..nseq).collect(),
-        OrderBy::Abundance => {
-            let totals: Vec<u64> = (0..nseq)
-                .map(|j| counts.iter().map(|row| row[j]).sum())
-                .collect();
-            let mut order: Vec<usize> = (0..nseq).collect();
-            order.sort_by(|&a, &b| totals[b].cmp(&totals[a]));
-            order
-        }
-        OrderBy::NSamples => {
-            let present: Vec<usize> = (0..nseq)
-                .map(|j| counts.iter().filter(|row| row[j] > 0).count())
-                .collect();
-            let mut order: Vec<usize> = (0..nseq).collect();
-            order.sort_by(|&a, &b| present[b].cmp(&present[a]));
-            order
-        }
-    };
-
-    // Reorder columns.
-    let sequences: Vec<String> = col_order.iter().map(|&j| sequences[j].clone()).collect();
-    let counts: Vec<Vec<u64>> = counts
-        .into_iter()
-        .map(|row| col_order.iter().map(|&j| row[j]).collect())
-        .collect();
+    let (sequences, counts) = order_columns(sequences, counts, order_by);
 
     let samples: Vec<String> = all_samples.into_iter().map(|s| s.name).collect();
     let sequence_ids: Vec<String> = sequences.iter().map(|s| hash_algo.digest(s)).collect();
@@ -400,5 +426,6 @@ pub fn make_sequence_table(
         sequences,
         sequence_ids,
         counts,
+        sample_sources: None,
     })
 }

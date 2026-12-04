@@ -78,6 +78,8 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "dada-pseudo",
             "merge-pairs",
             "make-sequence-table",
+            "merge-sequence-tables",
+            "collapse-no-mismatch",
             "remove-bimera-denovo",
             "assign-taxonomy",
             "assign-species",
@@ -177,6 +179,14 @@ pub enum Commands {
     /// Build a sample-by-sequence feature table
     #[command(after_help = docs_link!("make-sequence-table"))]
     MakeSequenceTable(MakeSequenceTableArgs),
+
+    /// Merge sequence tables from separate runs into one table
+    #[command(after_help = docs_link!("merge-sequence-tables"))]
+    MergeSequenceTables(MergeSequenceTablesArgs),
+
+    /// Collapse ASVs that differ only by length or a shift
+    #[command(after_help = docs_link!("collapse-no-mismatch"))]
+    CollapseNoMismatch(CollapseNoMismatchArgs),
 
     /// Remove bimeric sequences from a sequence table
     #[command(after_help = docs_link!("remove-bimera-denovo"))]
@@ -1437,6 +1447,100 @@ pub struct MakeSequenceTableArgs {
 
     #[command(flatten)]
     pub compression: CompressArgs,
+}
+
+/// Arguments for [`Commands::MergeSequenceTables`].
+#[derive(Args)]
+pub struct MergeSequenceTablesArgs {
+    /// Two or more sequence table JSONs, in priority order for `--try-rc`
+    #[arg(required = true, num_args = 2.., help_heading = H_INPUT)]
+    pub input: Vec<PathBuf>,
+
+    /// Sample names in more than one table: stop, or sum their counts (R repeats)
+    #[arg(long, default_value = "error", help_heading = H_MERGE,
+          value_parser = ["error", "sum"])]
+    pub repeats: String,
+
+    /// Fold a sequence onto an earlier reverse complement (R tryRC)
+    #[arg(long, help_heading = H_MERGE)]
+    pub try_rc: bool,
+
+    /// Column order for sequences
+    #[arg(long, default_value = "abundance", help_heading = H_OUTPUT,
+          value_parser = ["abundance", "nsamples", "none"])]
+    pub order_by: String,
+
+    /// Hash the inputs' sequence identifiers were built with
+    #[arg(long, default_value = "md5", help_heading = H_OUTPUT,
+          value_parser = ["md5", "sha1"])]
+    pub hash: String,
+
+    /// Write JSON to this file instead of stdout
+    #[arg(long, short = 'o', help_heading = H_OUTPUT)]
+    pub output: Option<PathBuf>,
+
+    /// Emit compact (minified) JSON instead of pretty-printed
+    #[arg(long, help_heading = H_OUTPUT)]
+    pub compact: bool,
+
+    #[command(flatten)]
+    pub compression: CompressArgs,
+
+    /// Print a merge summary to stderr
+    #[arg(long, help_heading = H_DIAG)]
+    pub verbose: bool,
+}
+
+/// Arguments for [`Commands::CollapseNoMismatch`].
+#[derive(Args)]
+pub struct CollapseNoMismatchArgs {
+    /// Sequence table JSON
+    #[arg(help_heading = H_INPUT)]
+    pub input: PathBuf,
+
+    /// Prefix length for the prescreen; in --flag-only, the minimum overlap (R minOverlap)
+    #[arg(long, default_value_t = 20, help_heading = H_ALIGN)]
+    pub min_overlap: usize,
+
+    /// Only sum identical sequences; skip alignment (R identicalOnly)
+    #[arg(long, help_heading = H_ALIGN)]
+    pub identical_only: bool,
+
+    /// Write a shift report TSV instead of a table (R isShiftDenovo)
+    #[arg(long, help_heading = H_ALIGN, conflicts_with_all = ["identical_only", "report"])]
+    pub flag_only: bool,
+
+    /// With --flag-only, skip sequences wholly within another (R flagSubseqs = FALSE)
+    #[arg(long, requires = "flag_only", help_heading = H_ALIGN)]
+    pub exclude_subsequences: bool,
+
+    /// Number of threads for the alignments
+    #[arg(long, default_value_t = 1, help_heading = H_PERF)]
+    pub threads: usize,
+
+    /// Column order for sequences
+    #[arg(long, default_value = "abundance", help_heading = H_OUTPUT,
+          value_parser = ["abundance", "nsamples", "none"])]
+    pub order_by: String,
+
+    /// Write JSON (TSV with --flag-only) to this file instead of stdout
+    #[arg(long, short = 'o', help_heading = H_OUTPUT)]
+    pub output: Option<PathBuf>,
+
+    /// Emit compact (minified) JSON instead of pretty-printed
+    #[arg(long, help_heading = H_OUTPUT)]
+    pub compact: bool,
+
+    /// Write a TSV of each collapsed ASV and its representative
+    #[arg(long, help_heading = H_OUTPUT)]
+    pub report: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub compression: CompressArgs,
+
+    /// Print a collapse summary to stderr
+    #[arg(long, help_heading = H_DIAG)]
+    pub verbose: bool,
 }
 
 /// Arguments for [`Commands::RemoveBimeraDenovo`].
