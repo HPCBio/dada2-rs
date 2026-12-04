@@ -184,6 +184,82 @@ fn prescreen(q: &[u8], r: &[u8], n: usize) -> bool {
     find(r, &q[..n.min(q.len())]).is_some() || find(q, &r[..n.min(r.len())]).is_some()
 }
 
+/// The kept sequences indexed so that [`prescreen`]'s passes for a query are
+/// found by lookup instead of a scan of every kept sequence (#392).
+///
+/// Positions are into the kept list, so postings are ascending by
+/// construction and candidates come back in R's comparison order.
+struct PrescreenIndex<'a> {
+    n: usize,
+    /// Every `n`-mer of each kept sequence at least `n` long, for "the
+    /// query's prefix occurs in the kept sequence".
+    kmers: HashMap<&'a [u8], Vec<u32>>,
+    /// Each such kept sequence's `n`-base prefix, for "the kept sequence's
+    /// prefix occurs in the query".
+    prefixes: HashMap<&'a [u8], Vec<u32>>,
+    /// Every kept sequence, for the rare cases checked directly: a kept
+    /// sequence or a query shorter than `n`, whose prefix is all of it.
+    kept: Vec<&'a [u8]>,
+}
+
+impl<'a> PrescreenIndex<'a> {
+    fn new(n: usize) -> Self {
+        PrescreenIndex {
+            n,
+            kmers: HashMap::new(),
+            prefixes: HashMap::new(),
+            kept: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, seq: &'a [u8]) {
+        let k = self.kept.len() as u32;
+        self.kept.push(seq);
+        if self.n == 0 || seq.len() < self.n {
+            return;
+        }
+        for w in seq.windows(self.n) {
+            let post = self.kmers.entry(w).or_default();
+            if post.last() != Some(&k) {
+                post.push(k);
+            }
+        }
+        self.prefixes.entry(&seq[..self.n]).or_default().push(k);
+    }
+
+    /// Kept positions passing [`prescreen`] against `q`, ascending.
+    fn candidates(&self, q: &[u8]) -> Vec<u32> {
+        let n = self.n;
+        let all = 0..self.kept.len() as u32;
+        if n == 0 {
+            return all.collect(); // an empty prefix occurs everywhere
+        }
+        if q.len() < n {
+            // The query's prefix is all of it; scan, as these are rare.
+            return all
+                .filter(|&k| prescreen(q, self.kept[k as usize], n))
+                .collect();
+        }
+        let mut out: Vec<u32> = Vec::new();
+        if let Some(post) = self.kmers.get(&q[..n]) {
+            out.extend_from_slice(post);
+        }
+        for w in q.windows(n) {
+            if let Some(post) = self.prefixes.get(w) {
+                out.extend_from_slice(post);
+            }
+        }
+        // Kept sequences shorter than `n` are in neither map.
+        out.extend(all.filter(|&k| {
+            let r = self.kept[k as usize];
+            r.len() < n && prescreen(q, r, n)
+        }));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// One member and the representative it collapses into (or, in flag-only
 /// mode, would).
 pub struct ShiftRecord {
@@ -287,13 +363,13 @@ pub fn collapse_no_mismatch(
         let tot = totals(&t);
         let seqs: Vec<&[u8]> = t.sequences.iter().map(|s| s.as_bytes()).collect();
         let mut kept: Vec<usize> = Vec::new();
+        let mut index = PrescreenIndex::new(min_overlap);
         for q in by_abundance(&tot) {
-            let hit = kept
+            let hit = index
+                .candidates(seqs[q])
                 .par_iter()
-                .map_init(AlignBuffers::new, |buf, &r| {
-                    if !prescreen(seqs[q], seqs[r], min_overlap) {
-                        return None;
-                    }
+                .map_init(AlignBuffers::new, |buf, &k| {
+                    let r = kept[k as usize];
                     shift_alignment(seqs[q], seqs[r], 1, Aligner::Vectorized, buf).map(|s| (r, s))
                 })
                 .find_map_first(|x| x);
@@ -302,7 +378,10 @@ pub fn collapse_no_mismatch(
                     rep_of[q] = Some(r);
                     records.push(record(&t, &tot, q, r, shift));
                 }
-                None => kept.push(q),
+                None => {
+                    kept.push(q);
+                    index.push(seqs[q]);
+                }
             }
         }
     }
@@ -528,6 +607,44 @@ mod tests {
             n_shift > 1000 && n_shift < n_aligned - 1000,
             "{n_shift}/{n_aligned}"
         );
+    }
+
+    /// The index must return exactly the kept sequences the scan passes, in
+    /// kept order, whatever the lengths relative to `n` (#392).
+    #[test]
+    fn prescreen_index_matches_the_scan() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+        let mut rng = SmallRng::seed_from_u64(392);
+        let root: Vec<u8> = (0..120).map(|_| b"ACGT"[rng.gen_range(0..4)]).collect();
+        // Related sequences: slices of one root (shared k-mers), some short.
+        let seqs: Vec<Vec<u8>> = (0..300)
+            .map(|_| {
+                let a = rng.gen_range(0..100);
+                let b = (a + rng.gen_range(3..60)).min(root.len());
+                let mut s = root[a..b].to_vec();
+                if rng.gen_bool(0.3) {
+                    let k = rng.gen_range(0..s.len());
+                    s[k] = b"ACGT"[rng.gen_range(0..4)];
+                }
+                s
+            })
+            .collect();
+        let mut passes = 0;
+        for n in [0, 1, 5, 20, 200] {
+            let mut index = PrescreenIndex::new(n);
+            for (i, q) in seqs.iter().enumerate() {
+                let want: Vec<u32> = seqs[..i]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| prescreen(q, r, n))
+                    .map(|(k, _)| k as u32)
+                    .collect();
+                assert_eq!(index.candidates(q), want, "n={n} query {i}");
+                passes += want.len();
+                index.push(q);
+            }
+        }
+        assert!(passes > 1000, "{passes}");
     }
 
     #[test]
