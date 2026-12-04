@@ -20,7 +20,8 @@ yanked but never replaced, so everything a user reads must be right before step
 5.
 
 1. **Release PR** from a `release/vX.Y.Z` branch:
-   - bump `version` in `Cargo.toml` and `CITATION.cff`, and refresh `Cargo.lock`
+   - set `version` in `Cargo.toml` from `X.Y.Z-dev` to `X.Y.Z`, set it in
+     `CITATION.cff`, and refresh `Cargo.lock`
      (`cargo update -p dada2-rs --offline`);
    - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`,
      mark changes to results, flags or output **BREAKING**, and update the
@@ -42,7 +43,12 @@ yanked but never replaced, so everything a user reads must be right before step
 6. **Bioconda:** open the version-bump PR by hand (see below).
 7. **Reopen:** add an empty `## [Unreleased]` section and its
    `compare/vX.Y.Z...HEAD` link to `CHANGELOG.md` on `main`, so new entries do
-   not land in the released section (v0.2.0 was tagged without this).
+   not land in the released section (v0.2.0 was tagged without this). In the
+   same commit, bump `Cargo.toml` to the next version's pre-release (e.g.
+   `0.7.0-dev`) and refresh `Cargo.lock`, so builds between releases report
+   `0.7.0-dev.g<sha>`, which SemVer orders after `X.Y.Z` (#339). `X.Y.Z-g<sha>`
+   would order before the release it follows. `publish-crate.sh` refuses a
+   `-dev` version.
 
 ## Bioconda version bump
 
