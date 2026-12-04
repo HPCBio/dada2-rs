@@ -137,15 +137,15 @@ fn main() {
     // True when HEAD is exactly the tag matching the current cargo version
     // (either `vX.Y.Z` or `X.Y.Z`). Tagged release builds emit a clean
     // `X.Y.Z` version (plus any build metadata); everything else gets the
-    // `-<sha>` suffix.
+    // commit, `-g<sha>` or `-dev.g<sha>` (see `build_meta::with_commit`).
     let is_release_tag = git(&["describe", "--exact-match", "--tags", "HEAD"])
         .map(|tag| tag == format!("v{cargo_version}") || tag == cargo_version)
         .unwrap_or(false);
 
-    let version = if is_release_tag || sha.is_empty() {
+    let version = if is_release_tag {
         cargo_version.to_string()
     } else {
-        format!("{cargo_version}-{sha}")
+        build_meta::with_commit(cargo_version, &sha)
     };
 
     let full = build_meta::with_build_metadata(&version, &ids);

@@ -79,11 +79,14 @@ minor versions may carry breaking changes).
 
 ### Changed
 
-- The version's build tags are now SemVer build metadata (#339): one `+`,
-  dot-separated, with the CPU target and profile labeled, e.g.
-  `0.5.0-136752f5+cpu-native.profile-release-native` (was
-  `+native+release-native`) and `+cpu-x86-64-v3` (was `+cpu=x86-64-v3`).
-  Tagged releases carry the tags too, so the release binaries report
+- The version string is now valid SemVer (#339). Build tags are build
+  metadata: one `+`, dot-separated, with the CPU target and profile labeled,
+  e.g. `+cpu-native.profile-release-native` (was `+native+release-native`) and
+  `+cpu-x86-64-v3` (was `+cpu=x86-64-v3`). The commit is `g`-prefixed, since an
+  all-digit SHA with a leading zero is invalid, and between releases the
+  version is the next one's pre-release, so `main` now reports
+  `0.6.0-dev.g<sha>` (was `0.5.0-<sha>`, which SemVer orders before 0.5.0).
+  Tagged releases carry the build tags too, so the release binaries report
   `X.Y.Z+cpu-x86-64-v3.profile-release-native` (Linux x86-64) or
   `X.Y.Z+profile-release-native`.
 - `merge-pairs` re-dereplicates each sample on one thread and keeps only the

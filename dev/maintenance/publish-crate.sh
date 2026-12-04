@@ -17,6 +17,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 MANIFEST="Cargo.toml"
+
+# Between releases Cargo.toml carries the next version as `X.Y.Z-dev`; only the
+# release PR's bump to bare `X.Y.Z` is publishable.
+VERSION="$(grep -m1 '^version = ' "$MANIFEST" | cut -d'"' -f2)"
+case "$VERSION" in
+    *-*) echo "ERROR: Cargo.toml version is $VERSION; publish only a release version (X.Y.Z)." >&2
+         exit 1 ;;
+esac
+
 LOCKFILE="Cargo.lock"
 BACKUP="$(mktemp)"
 LOCK_BACKUP="$(mktemp)"

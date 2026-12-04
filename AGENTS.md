@@ -55,7 +55,7 @@ All subcommand outputs are flat JSON objects tagged with `dada2_rs_command` and 
 
 `DADA2_RS_VERSION_FULL` is computed in `build.rs`:
 - Tagged release (`vX.Y.Z`) → `X.Y.Z`
-- Any other commit → `X.Y.Z-<8-char SHA>`
+- Any other commit → `X.Y.Z-g<8-char SHA>`, or `X.Y.Z-dev.g<SHA>` between releases, when `Cargo.toml` carries the next version as `X.Y.Z-dev` (see `dev/maintenance/README.md`). The `g` keeps an all-digit SHA valid SemVer (#339).
 - Docker / CI builds inject it via the `DADA2_RS_VERSION_FULL` environment variable so that `.git` is not required inside the container
 - Every build, tagged release or not, then gets SemVer build metadata for its non-default options (one `+`, dot-separated identifiers, formatter in `src/build_meta.rs`): `rmath-ppois`, `wfa`, `cpu-<target-cpu>`, `profile-<profile>` unless `release`/`debug`. Two binaries of one release can time 2x apart, so the build is recorded even on releases (#339). A default `cargo build --release` of a tag is bare `X.Y.Z`.
 

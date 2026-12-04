@@ -50,8 +50,14 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VERSION="${GITHUB_REF_NAME}"
           else
+            # Same form as build.rs (build_meta::with_commit): `g` keeps an
+            # all-digit SHA valid SemVer; a -dev version is extended with `.`.
             SHORT_SHA="${GITHUB_SHA:0:8}"
-            VERSION="${CARGO_VERSION}-${SHORT_SHA}"
+            if [[ "${CARGO_VERSION}" == *-* ]]; then
+              VERSION="${CARGO_VERSION}.g${SHORT_SHA}"
+            else
+              VERSION="${CARGO_VERSION}-g${SHORT_SHA}"
+            fi
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "Computed DADA2_RS_VERSION_FULL=${VERSION}"
