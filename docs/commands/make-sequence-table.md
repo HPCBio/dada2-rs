@@ -47,4 +47,6 @@ to 9 (smallest). See [compressed output](index.md#compressed-output).
 ## See also
 
 - [`remove-bimera-denovo`](remove-bimera-denovo.md) — the usual next step
+- [`merge-sequence-tables`](merge-sequence-tables.md) — combine tables from separate runs
+- [`collapse-no-mismatch`](collapse-no-mismatch.md) — collapse length and shift variants
 - [`seq-table-to-tsv`](seq-table-to-tsv.md)

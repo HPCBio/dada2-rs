@@ -82,5 +82,9 @@ with `--align-backend wfa2`. See [`dada`](dada.md#experimental).
 ## See also
 
 - [`chimera-diagnostics`](chimera-diagnostics.md) — higher-order chimeras
+- [`collapse-no-mismatch`](collapse-no-mismatch.md) — collapse length variants
+  first, so they are not offered as parents
+- [`merge-sequence-tables`](merge-sequence-tables.md) — chimera removal before
+  or after merging runs
 - [`flag_artifacts.py`](../scripts/flagging.md) — homopolymer, one-indel and
   template-damage artifacts that chimera removal leaves (experimental)

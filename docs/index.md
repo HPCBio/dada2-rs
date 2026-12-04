@@ -23,6 +23,8 @@ Rust ports of the core DADA2 functions:
 | Denoising | `dada` | `dada`, `dada-pooled`, `dada-pseudo` |
 | Merging | `mergePairs` | `merge-pairs` |
 | Sequence table | `makeSequenceTable` | `make-sequence-table` |
+| Merging runs | `mergeSequenceTables` | `merge-sequence-tables` |
+| Length variants | `collapseNoMismatch` / `isShiftDenovo` | `collapse-no-mismatch` |
 | Chimera removal | `removeBimeraDenovo` | `remove-bimera-denovo` |
 | Taxonomy | `assignTaxonomy` / `assignSpecies` | `assign-taxonomy` / `assign-species` |
 

@@ -34,8 +34,7 @@ pub(crate) fn run_remove_bimera_denovo(args: cli::RemoveBimeraDenovoArgs) -> io:
         compression: _,
     } = args;
     let table: SequenceTable =
-        read_tagged_json(&input, &["make-sequence-table", "remove-bimera-denovo"])
-            .with_path(&input)?;
+        read_tagged_json(&input, sequence_table::SEQTAB_COMMANDS).with_path(&input)?;
 
     let method = match method.as_str() {
         "pooled" => Method::Pooled,
@@ -98,8 +97,7 @@ pub(crate) fn run_chimera_diagnostics(args: cli::ChimeraDiagnosticsArgs) -> io::
         output,
     } = args;
     let table: SequenceTable =
-        read_tagged_json(&input, &["make-sequence-table", "remove-bimera-denovo"])
-            .with_path(&input)?;
+        read_tagged_json(&input, sequence_table::SEQTAB_COMMANDS).with_path(&input)?;
 
     // One-off parameters are unused by the diagnostic (coverage is
     // measured strictly); fill with the standard defaults.

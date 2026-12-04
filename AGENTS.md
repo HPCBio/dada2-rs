@@ -41,6 +41,8 @@ git config core.hooksPath .githooks
 | `src/taxonomy.rs` | RDP-style k-mer taxonomic classification |
 | `src/remove_bimera.rs` | Chimera detection and removal |
 | `src/sequence_table.rs` | Sample × ASV count table construction |
+| `src/seqtab_merge.rs` | Merging tables from separate runs (`merge-sequence-tables`) |
+| `src/collapse_no_mismatch.rs` | Collapsing length and shift variants (`collapse-no-mismatch`) |
 | `scripts/` | Helper scripts: `track_reads.py`, `plot_quality_profile.R` |
 | `tests/` | CLI integration tests, one binary per area; shared helpers in `tests/common/mod.rs` |
 | `tests/fixtures/` | FASTQ fixtures and the committed error models learned from them |

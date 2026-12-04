@@ -995,6 +995,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
         sequence_ids: sequences.iter().map(|s| HashAlgo::Sha1.digest(s)).collect(),
         sequences,
         counts,
+        sample_sources: None,
     };
 
     // ---- Select round-2 priors via R's PSEUDO rule ----
