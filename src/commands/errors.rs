@@ -220,6 +220,16 @@ fn learn_and_write(
     let params_snapshot =
         build_learned_err_params(&err_fun, max_consist, &dada_params, &align_params);
 
+    // Before the learn loop, so a mismatched errfun can be stopped early (#98).
+    let (input_quality, quality_warnings) =
+        learn_errors::check_input_quality(&all_inputs, &err_fun);
+    for (_, message) in &quality_warnings {
+        eprintln!("[{tag}] WARNING: {message}");
+    }
+    if verbose && input_quality.is_binned.is_none() {
+        eprintln!("[{tag}] no single-read uniques; skipped the binned-quality check");
+    }
+
     if let Some(ref dir) = diag.cluster_trace_dir {
         std::fs::create_dir_all(dir)?;
     }
@@ -271,6 +281,8 @@ fn learn_and_write(
         /// invocation can validate or inherit them. See
         /// `LearnedErrParams` for field details.
         params: LearnedErrParams,
+        /// Whether the input's quality scores suit the errfun (#98).
+        input_quality: learn_errors::InputQuality,
         /// Transition counts: 16 rows (ref_nt*4+query_nt), nq columns.
         trans: Vec<Vec<u32>>,
         /// Error rates fed into the final DADA run: 16 × nq.
@@ -296,6 +308,7 @@ fn learn_and_write(
         stop_reason: result.stop_reason,
         iterations: result.iterations,
         params: params_snapshot,
+        input_quality,
         trans: flat_to_rows_u32(&result.trans, result.nq),
         err_in: flat_to_rows_f64(&result.err_in, result.nq),
         err_out: flat_to_rows_f64(&result.err_out, result.nq),

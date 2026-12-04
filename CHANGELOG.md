@@ -10,6 +10,13 @@ minor versions may carry breaking changes).
 
 ### Added
 
+- `learn-errors` and `errors-from-sample` warn when a built-in `--errfun` does
+  not fit the input's quality scores (#98): binned input under `loess` or
+  `pacbio`, `pacbio` falling back to plain LOESS because there is no Q93, and
+  `binned-qual` on input that is not binned. Warnings only; the model is
+  unchanged. `external` and `noqual` are never warned about. The check is
+  recorded in the error-model JSON as `input_quality`. See
+  [`learn-errors` → Fitting function](docs/commands/learn-errors.md#fitting-function).
 - `--metrics-json` records the process's placement (#362): allowed CPUs,
   allowed memory nodes and the dominant memory policy, under `placement`.
   Absent where `/proc` is not available.

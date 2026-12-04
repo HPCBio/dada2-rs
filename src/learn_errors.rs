@@ -100,6 +100,122 @@ impl ErrFun {
             ErrFun::External { command } => external_errfun(trans, nq, command),
         }
     }
+
+    /// The `--errfun` token this variant was built from.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ErrFun::Loess { .. } => "loess",
+            ErrFun::Noqual { .. } => "noqual",
+            ErrFun::BinnedQual { .. } => "binned-qual",
+            ErrFun::PacBio { .. } => "pacbio",
+            ErrFun::External { .. } => "external",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input-quality guard (issue #98)
+// ---------------------------------------------------------------------------
+
+/// Whether the input's quality scores suit the chosen built-in errfun,
+/// embedded in the error-model JSON as `input_quality`.
+///
+/// Binned detection reads only single-read uniques: their quality sum *is* the
+/// read's raw quality vector, whereas multi-read uniques are averaged and
+/// smear between the bins (#98). It uses the same rule as `summary`
+/// ([`crate::summary::judge_binned`]), so the two cannot disagree.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct InputQuality {
+    /// Single-read uniques with quality scores: the evidence for `is_binned`.
+    pub single_read_uniques: u64,
+    /// Distinct quality values across those uniques.
+    pub distinct_quality_values: Vec<u8>,
+    /// `None` when there were no single-read uniques to judge.
+    pub is_binned: Option<bool>,
+    /// Highest quality column of the transition matrix (`nq - 1`); `pacbio`
+    /// fits its Q93 model only when this is 93.
+    pub max_quality: usize,
+    /// Keys of the mismatch warnings issued; empty when the errfun fits.
+    pub warnings: Vec<String>,
+}
+
+/// Check the input's quality scores against `errfun` and return the record
+/// plus `(key, message)` warnings. `external` and `noqual` are never warned
+/// about: one is the user's own model, the other ignores quality.
+pub fn check_input_quality(
+    all_inputs: &[Vec<RawInput>],
+    errfun: &ErrFun,
+) -> (InputQuality, Vec<(String, String)>) {
+    let mut seen = [false; 256];
+    let mut single_read_uniques = 0u64;
+    for r in all_inputs.iter().flatten() {
+        if r.abundance != 1 {
+            continue;
+        }
+        if let Some(q) = r.quals.as_deref() {
+            single_read_uniques += 1;
+            for &v in q {
+                seen[v.min(255) as usize] = true;
+            }
+        }
+    }
+    let distinct: Vec<u8> = (0..=255u8).filter(|&q| seen[q as usize]).collect();
+    let is_binned = (single_read_uniques > 0).then(|| {
+        crate::summary::judge_binned(distinct.len(), crate::summary::DEFAULT_BINNED_THRESHOLD)
+    });
+    let max_quality = detect_nq(all_inputs) - 1;
+    let levels = distinct
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let mut warnings = Vec::new();
+    let name = errfun.name();
+    if matches!(errfun, ErrFun::Loess { .. } | ErrFun::PacBio { .. }) && is_binned == Some(true) {
+        warnings.push((
+            "binned-input".to_string(),
+            format!(
+                "the input's quality scores are binned ({} levels: {levels}), but \
+                 --errfun {name} fits a smooth curve through them and misestimates the \
+                 rates between bins. Use --errfun binned-qual --binned-quals {levels}, \
+                 or --errfun external for a model of your own.",
+                distinct.len()
+            ),
+        ));
+    }
+    if matches!(errfun, ErrFun::PacBio { .. }) && max_quality != 93 {
+        // R's PacBioErrfun says this too, as a message().
+        warnings.push((
+            "pacbio-no-q93".to_string(),
+            format!(
+                "the max quality score of 93 was not detected (max is Q{max_quality}), \
+                 so --errfun pacbio skips its Q93 model and fits plain LOESS, the same \
+                 as --errfun loess."
+            ),
+        ));
+    }
+    if matches!(errfun, ErrFun::BinnedQual { .. }) && is_binned == Some(false) {
+        warnings.push((
+            "unbinned-input".to_string(),
+            format!(
+                "--errfun binned-qual was given, but the input's quality scores are not \
+                 binned ({} distinct values; binned schemes have at most {}). Use \
+                 --errfun loess, or --errfun pacbio for PacBio HiFi.",
+                distinct.len(),
+                crate::summary::DEFAULT_BINNED_THRESHOLD
+            ),
+        ));
+    }
+
+    let record = InputQuality {
+        single_read_uniques,
+        distinct_quality_values: distinct,
+        is_binned,
+        max_quality,
+        warnings: warnings.iter().map(|(k, _)| k.clone()).collect(),
+    };
+    (record, warnings)
 }
 
 // ---------------------------------------------------------------------------
@@ -1392,5 +1508,85 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn unique(abundance: u32, quals: &[u32]) -> RawInput {
+        RawInput {
+            seq: "A".repeat(quals.len()),
+            abundance,
+            prior: false,
+            quals: Some(quals.to_vec()),
+        }
+    }
+
+    fn keys(errfun: &ErrFun, inputs: &[Vec<RawInput>]) -> (InputQuality, Vec<String>) {
+        let (rec, w) = check_input_quality(inputs, errfun);
+        (rec, w.into_iter().map(|(k, _)| k).collect())
+    }
+
+    fn loess() -> ErrFun {
+        ErrFun::Loess {
+            config: LoessConfig::default(),
+        }
+    }
+
+    /// Binned singletons are detected exactly even though a multi-read unique
+    /// averages to off-bin values; continuous input is not judged binned.
+    #[test]
+    fn check_input_quality_reads_only_single_read_uniques() {
+        // Sum 74 over 2 reads = mean 37, off the {12,24,38} bins.
+        let binned = vec![vec![
+            unique(2, &[74, 48]),
+            unique(1, &[12, 24, 38]),
+            unique(1, &[38, 38, 24]),
+        ]];
+        let (rec, k) = keys(&loess(), &binned);
+        assert_eq!(rec.single_read_uniques, 2);
+        assert_eq!(rec.distinct_quality_values, vec![12, 24, 38]);
+        assert_eq!(rec.is_binned, Some(true));
+        assert_eq!(k, ["binned-input"]);
+
+        let continuous = vec![vec![unique(1, &(10..40).collect::<Vec<_>>())]];
+        let (rec, k) = keys(&loess(), &continuous);
+        assert_eq!(rec.is_binned, Some(false));
+        assert!(k.is_empty());
+    }
+
+    #[test]
+    fn check_input_quality_without_singletons_does_not_judge() {
+        let inputs = vec![vec![unique(3, &[36, 72, 114])]];
+        let (rec, k) = keys(&loess(), &inputs);
+        assert_eq!(rec.is_binned, None);
+        assert!(k.is_empty());
+    }
+
+    #[test]
+    fn check_input_quality_warns_per_errfun() {
+        let config = LoessConfig::default();
+        let binned = vec![vec![unique(1, &[12, 24, 38])]];
+        let continuous = vec![vec![unique(1, &(10..40).collect::<Vec<_>>())]];
+        let hifi = vec![vec![unique(1, &(20..94).collect::<Vec<_>>())]];
+        let pacbio = ErrFun::PacBio { config };
+        let bq = ErrFun::BinnedQual {
+            bins: vec![12.0, 24.0, 38.0],
+            config,
+        };
+        let noqual = ErrFun::Noqual {
+            pseudocount: 1.0,
+            config,
+        };
+        let external = ErrFun::External {
+            command: "true".into(),
+        };
+
+        assert_eq!(keys(&pacbio, &binned).1, ["binned-input", "pacbio-no-q93"]);
+        assert_eq!(keys(&pacbio, &continuous).1, ["pacbio-no-q93"]);
+        assert!(keys(&pacbio, &hifi).1.is_empty());
+        assert!(keys(&bq, &binned).1.is_empty());
+        assert_eq!(keys(&bq, &continuous).1, ["unbinned-input"]);
+        for silent in [&noqual, &external] {
+            assert!(keys(silent, &binned).1.is_empty());
+            assert!(keys(silent, &continuous).1.is_empty());
+        }
     }
 }
