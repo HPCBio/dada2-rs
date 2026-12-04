@@ -646,7 +646,7 @@ pub struct SummaryArgs {
     pub ee_bins: usize,
 
     /// Max distinct quality values before the data is judged "binned"
-    #[arg(long, default_value_t = 8, help_heading = H_METRICS)]
+    #[arg(long, default_value_t = crate::summary::DEFAULT_BINNED_THRESHOLD, help_heading = H_METRICS)]
     pub binned_threshold: usize,
 
     /// Number of threads for parallel processing
@@ -677,7 +677,7 @@ pub struct SummaryMergeArgs {
     pub inputs: Vec<PathBuf>,
 
     /// Max distinct quality values before the run is judged "binned"
-    #[arg(long, default_value_t = 8, help_heading = H_METRICS)]
+    #[arg(long, default_value_t = crate::summary::DEFAULT_BINNED_THRESHOLD, help_heading = H_METRICS)]
     pub binned_threshold: usize,
 
     /// Declared bin levels to validate the run against, e.g. `2,12,24,40`

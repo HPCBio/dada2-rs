@@ -187,7 +187,9 @@ sequences the arms disagree about are largely not the ones being called chimeric
    real error rather than an invisible one. Detection is available from
    `count == 1` uniques, whose `qual_sum` is the raw unaveraged quality vector.
    Per the project's stated preference this stays a **strong warning, not an
-   error**, so users can experiment deliberately.
+   error**, so users can experiment deliberately. *(Done: `learn-errors` warns
+   on binned input under `loess` or `pacbio`; see
+   [`learn-errors`](../commands/learn-errors.md#fitting-function).)*
 3. **Do not predict the effect from mass concentration.** *(Revised.)* This page
    previously recommended exactly that, on the grounds that the fraction of mass
    in the dominant bin separates the PacBio null from the effect here. The

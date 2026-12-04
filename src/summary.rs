@@ -91,6 +91,9 @@ fn seq_complexity(seq: &[u8], k: usize) -> f64 {
     h.exp()
 }
 
+/// Default for `--binned-threshold`: real binned schemes use 2–8 levels.
+pub const DEFAULT_BINNED_THRESHOLD: usize = 8;
+
 /// Whether a quality-value distribution with `distinct_len` distinct levels is
 /// judged "binned": 2..=`binned_threshold` distinct levels. Shared by the
 /// per-sample `summary` and the run-level `summary-merge` so both use one rule.
