@@ -49,6 +49,15 @@ overlap of some `k` bases, scoring `5k`:
 On a synthetic 1,450 bp table of 599 ASVs, these took `--flag-only` from
 224 s to 0.12 s with identical output.
 
+The prescreen in step 3 uses two hash indexes of the kept sequences instead of
+scanning each one: every `--min-overlap`-mer they contain, looked up with the
+query's prefix, and their prefixes, looked up with each of the query's
+windows. Sequences shorter than `--min-overlap` are scanned directly.
+Candidates are tried in kept order, so the first match is R's. On a NovaSeq
+16S table of 26,749 ASVs (one thread) this took collapsing from 444 s to 24 s
+with identical output; long PacBio sequences gain less, because the
+alignments of the remaining candidates dominate.
+
 ## Input
 
 **`<INPUT>`** — a sequence table JSON from `make-sequence-table`,
