@@ -781,11 +781,11 @@ pub struct DadaArgs {
     #[arg(long, help_heading = H_PERF)]
     pub sample_jobs: Option<usize>,
 
-    /// Write JSON to this file instead of stdout (single input only)
+    /// Write JSON to this file instead of stdout (single input; not with --output-dir)
     #[arg(long, short = 'o', help_heading = H_OUTPUT)]
     pub output: Option<PathBuf>,
 
-    /// Directory for per-sample `{sample}.json` (required for >1 input)
+    /// Directory for per-sample `{sample}.json` (required for >1 input; not with -o)
     #[arg(long, help_heading = H_OUTPUT)]
     pub output_dir: Option<PathBuf>,
 

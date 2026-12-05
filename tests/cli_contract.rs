@@ -30,12 +30,14 @@ fn dada_input_output_guards() {
     ]);
     assert!(e.contains("--output"), "unexpected error: {e}");
 
-    // Single input with --output-dir is rejected.
+    // Single input with both -o and --output-dir is rejected (#305).
     let e = run_expect_err(&[
         "dada",
         s1.to_str().unwrap(),
         "--error-model",
         err.to_str().unwrap(),
+        "-o",
+        dir.join("x.json").to_str().unwrap(),
         "--output-dir",
         dir.join("d").to_str().unwrap(),
     ]);

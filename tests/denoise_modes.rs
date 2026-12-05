@@ -1471,3 +1471,59 @@ fn compacted_store_matches_dense() {
         "learn-errors model differs"
     );
 }
+
+/// One input with `--output-dir` writes `{dir}/{sample}.json` on all three
+/// denoising commands, and `dada`'s file is byte-identical to `-o` (#305).
+#[test]
+fn single_input_output_dir() {
+    let dir = scratch("single_outdir");
+    let err = err_model();
+    let s1 = fixture("sam1F.fastq.gz");
+    let common = [
+        s1.to_str().unwrap(),
+        "--error-model",
+        err.to_str().unwrap(),
+        "--threads",
+        "1",
+    ];
+
+    for cmd in ["dada", "dada-pooled", "dada-pseudo"] {
+        let out = dir.join(cmd);
+        let mut args = vec![cmd];
+        args.extend(common);
+        args.extend(["--output-dir", out.to_str().unwrap()]);
+        run(&args);
+        let written: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        assert_eq!(written, ["sam1F.json"], "{cmd}");
+    }
+
+    let o = dir.join("o.json");
+    let mut args = vec!["dada"];
+    args.extend(common);
+    args.extend(["-o", o.to_str().unwrap()]);
+    run(&args);
+    assert_eq!(
+        std::fs::read(&o).unwrap(),
+        std::fs::read(dir.join("dada/sam1F.json")).unwrap(),
+        "dada --output-dir differs from -o",
+    );
+
+    // Single-input-only flags still apply: --sample-name names the file, and
+    // --gzip compresses it.
+    let named = dir.join("named");
+    let mut args = vec!["dada"];
+    args.extend(common);
+    args.extend([
+        "--sample-name",
+        "renamed",
+        "--gzip",
+        "--output-dir",
+        named.to_str().unwrap(),
+    ]);
+    run(&args);
+    assert!(named.join("renamed.json.gz").exists());
+}

@@ -171,12 +171,17 @@ batches the same way ([#345](https://github.com/HPCBio/dada2-rs/issues/345)).
 
 **`--output` / `-o`** — single input only; write JSON here instead of stdout.
 
-**`--output-dir`** — required for more than one input; one `{sample}.json` per
-sample, the same convention as `dada-pooled`. Created if absent.
+**`--output-dir`** — one `{sample}.json` per sample, the same convention as
+`dada-pooled` and `dada-pseudo`. Required for more than one input and accepted
+for one, so a batch script needs no single-sample case
+([#305](https://github.com/HPCBio/dada2-rs/issues/305)); with one input,
+`--sample-name`, `--aux-outputs` and `--cluster-trace` still apply. Not
+combinable with `-o`. Created if absent.
 
 **`--compact`** — minified JSON instead of pretty-printed.
 
-**`--gzip`** — gzip the per-sample files as `{sample}.json.gz`.
+**`--gzip`** — gzip the per-sample files as `{sample}.json.gz` (`--output-dir`
+only; with `-o`, a `.gz` file name gzips).
 
 **ASV lineage** ([#306](https://github.com/HPCBio/dada2-rs/issues/306)). Each
 record in `asvs` carries, beside its sequence, abundance and birth statistics:

@@ -190,11 +190,11 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         return Ok(());
     }
 
-    // ---- Single input: -o/stdout, plus --sample-name, aux outputs and trace ----
-    if output_dir.is_some() {
+    // ---- Single input: -o, --output-dir or stdout, plus --sample-name, aux outputs and trace ----
+    if output.is_some() && output_dir.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "--output-dir is only valid with multiple inputs; for a single input use --output/-o or stdout",
+            "--output/-o and --output-dir cannot be combined; give one",
         ));
     }
     let input = &input[0];
@@ -271,15 +271,25 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         write_run_metrics(
             "dada",
             mpath,
-            vec![(sample, None, m)],
+            vec![(sample.clone(), None, m)],
             t_start,
             measure_level,
             verbose,
         )?;
     }
 
+    // `--output-dir` names the file as the multi-input path and the other
+    // denoising commands do, so a batch script need not special-case one sample (#305).
+    let output = output.or_else(|| {
+        output_dir.map(|dir| dir.join(format!("{sample}.json{}", if gzip { ".gz" } else { "" })))
+    });
     match output {
-        Some(path) => misc::write_maybe_gz(&path, json.as_bytes())?,
+        Some(path) => {
+            misc::write_maybe_gz(&path, json.as_bytes())?;
+            if verbose {
+                eprintln!("[dada] wrote {}", path.display());
+            }
+        }
         None => println!("{json}"),
     }
     Ok(())
