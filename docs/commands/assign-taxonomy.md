@@ -123,17 +123,13 @@ Where dada2-rs follows R rather than RDP:
 | Tie for the best genus | first genus | chosen at random |
 | Orientation | detected automatically | `--try-rc` keeps the better-scoring strand |
 | Short input | needs ≥ 50 bp and ≥ 42 valid words | needs ≥ 50 bp |
-| Query bases | `ACGTU`, either case | uppercase `ACGT`; other words skipped |
+| Bases | `ACGTU`, either case | `ACGT`, either case (uppercased on read) |
 | Default threshold | 80% (50% suggested below 250 bp) | `--min-boot 50` |
 
-Where dada2-rs differs from R:
-
-- **Bootstrap random numbers** are drawn per sequence, keyed on the sequence,
-  so a call does not depend on input order or thread count. RDP also reseeds
-  per sequence; R uses one stream for all queries
-  ([#187](https://github.com/HPCBio/dada2-rs/issues/187)).
-- **Lowercase reference sequences** are not uppercased, as R's reader does,
-  so their k-mers are lost ([#400](https://github.com/HPCBio/dada2-rs/issues/400)).
+Where dada2-rs differs from R: **bootstrap random numbers** are drawn per
+sequence, keyed on the sequence, so a call does not depend on input order or
+thread count. RDP also reseeds per sequence; R uses one stream for all queries
+([#187](https://github.com/HPCBio/dada2-rs/issues/187)).
 
 The word size is fixed at 8, as in R; RDP can change it but recommends 8. The
 model table holds one value per genus per possible word, 1.34 GB for SILVA
