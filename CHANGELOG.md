@@ -10,6 +10,10 @@ minor versions may carry breaking changes).
 
 ### Added
 
+- `dada` accepts `--output-dir` with a single input and writes
+  `{dir}/{sample}.json`, as `dada-pooled` and `dada-pseudo` do (#305); the output
+  is byte-identical to `-o`. `--sample-name`, `--aux-outputs` and
+  `--cluster-trace` still apply. `-o` with `--output-dir` is an error.
 - `learn-errors` and `errors-from-sample` warn when a built-in `--errfun` does
   not fit the input's quality scores (#98): binned input under `loess` or
   `pacbio`, `pacbio` falling back to plain LOESS because there is no Q93, and
