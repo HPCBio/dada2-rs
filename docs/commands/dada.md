@@ -273,9 +273,9 @@ See [Run metrics](metrics-json.md) for the schema and the two levels.
 
 **`--failed-uniques`** — write a TSV of uniques that failed to denoise (final
 p-value < `omega_c`, `map == null`; with `--birth-rule unoise`, the unassigned
-uniques). Tidy long format with a header —
-`sequence<TAB>sample<TAB>reads` — one row per failed unique per sample it
-appears in. This answers "what failed to denoise, and how many reads did it
+uniques). Tidy long format: the run's `#` header (described below), a
+header row `sequence<TAB>sample<TAB>reads`, then one row per failed unique per
+sample it appears in. This answers "what failed to denoise, and how many reads did it
 cost?" without hand-joining `map` back to the derep uniques.
 
 **`--indel-events`**, **`--indel-opportunities`** (experimental) — tabulate
@@ -312,12 +312,13 @@ denoising output.
 Qualities are the unique's per-position mean, as in `trans`. With several
 inputs, each file holds every sample's rows, sorted by sample.
 
-Both files open with `# key: value` lines naming the run: `dada2_rs_command`,
-`dada2_rs_version`, `error_model` (the path given), `error_matrix` (`err_out`,
-or `err_in` under `--use-err-in`), and for `dada-pseudo` also `round` and
+These files and `--failed-uniques` open with `# key: value` lines naming the
+run: `dada2_rs_command`, `dada2_rs_version`, `error_model` (the path given),
+`error_matrix` (`err_out`, or `err_in` under `--use-err-in`), and the
+[error-model identity](#output) `errfun`, `err_md5` and, after a re-fit,
+`err_refit_md5`. `dada-pseudo` adds `round` and
 `reestimated_err_between_rounds`. Read them with `comment = "#"` (pandas) or
-`comment.char = "#"` (R). Fuller provenance is tracked in
-[#297](https://github.com/HPCBio/dada2-rs/issues/297).
+`comment.char = "#"` (R).
 
 ## Experimental
 

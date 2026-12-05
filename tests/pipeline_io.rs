@@ -119,9 +119,9 @@ fn dada_from_fastq_matches_dada_from_derep_json() {
     );
 }
 
-/// `--failed-uniques` (issue #60) must emit a header plus exactly one row per
-/// `map == null` unique (a unique that failed to denoise), with that unique's
-/// sequence and in-sample abundance. The single-sample dada `map` is the clean
+/// `--failed-uniques` (issue #60) must emit the run's `#` identity (#297), a
+/// header, then exactly one row per `map == null` unique (a unique that failed
+/// to denoise), with that unique's sequence and in-sample abundance. The single-sample dada `map` is the clean
 /// reference signal, so the TSV row count must equal the JSON null count and
 /// every TSV sequence must be a `map == null` input unique.
 #[test]
@@ -149,7 +149,10 @@ fn dada_failed_uniques_matches_map_nulls() {
     assert!(null_count > 0, "fixture should have some failed uniques");
 
     let tsv = std::fs::read_to_string(&fu_tsv).unwrap();
-    let mut lines = tsv.lines();
+    assert!(tsv.starts_with("# dada2_rs_command: dada\n"));
+    let md5 = v["params"]["err_md5"].as_str().unwrap();
+    assert!(tsv.contains(&format!("\n# err_md5: {md5}\n")), "{tsv}");
+    let mut lines = tsv.lines().skip_while(|l| l.starts_with('#'));
     assert_eq!(
         lines.next().unwrap(),
         "sequence\tsample\treads",
@@ -250,7 +253,7 @@ fn dada_indel_tables_leave_output_unchanged_and_match_trans() {
 
     let ev = std::fs::read_to_string(&events).unwrap();
     assert!(ev.starts_with("# dada2_rs_command: dada\n# dada2_rs_version: "));
-    assert!(ev.contains("\n# error_matrix: err_out\n"));
+    assert!(ev.contains("\n# error_matrix: err_out\n# errfun: loess\n# err_md5: "));
     assert!(tsv_body(&events).starts_with("sample\tcluster\tcenter_len\tunique\t"));
 }
 

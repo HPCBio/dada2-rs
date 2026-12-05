@@ -182,7 +182,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
             IndelRequest {
                 events: indel_events.as_deref(),
                 opportunities: indel_opportunities.as_deref(),
-                meta: &indel_meta("dada", error_model.as_deref(), use_err_in),
+                meta: &side_meta("dada", error_model.as_deref(), use_err_in, &resolved.run),
             },
             metrics_json.as_deref(),
             t_start,
@@ -258,14 +258,15 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         trace.as_ref(),
     )?;
 
+    let meta = side_meta("dada", error_model.as_deref(), use_err_in, &resolved.run);
     if let Some(ref fu_path) = failed_uniques_path {
-        write_failed_uniques("dada", fu_path, failed, verbose)?;
+        write_failed_uniques("dada", fu_path, &meta, failed, verbose)?;
     }
     if let Some(report) = indels {
         let req = IndelRequest {
             events: indel_events.as_deref(),
             opportunities: indel_opportunities.as_deref(),
-            meta: &indel_meta("dada", error_model.as_deref(), use_err_in),
+            meta: &meta,
         };
         write_indel_tables("dada", req, vec![(sample.clone(), report)], verbose)?;
     }
@@ -534,12 +535,17 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
         )?;
     }
 
+    let meta = side_meta(
+        "dada-pooled",
+        error_model.as_deref(),
+        use_err_in,
+        &run_params,
+    );
     // ---- Indel tables (issue #291; diagnostics, do not affect ASVs) ----
     // Events are attributed to every sample a merged unique occurs in, as
     // --failed-uniques does; the rate tables are pool-level, the weights dada
     // used.
     if let Some(report) = result.indels.take() {
-        let meta = indel_meta("dada-pooled", error_model.as_deref(), use_err_in);
         if let Some(ref path) = indel_events {
             let wanted: std::collections::HashSet<u32> =
                 report.uniques.iter().map(|u| u.unique).collect();
@@ -736,7 +742,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     }
 
     if let Some(ref fu_path) = failed_uniques_path {
-        write_failed_uniques("dada-pooled", fu_path, failed_rows, verbose)?;
+        write_failed_uniques("dada-pooled", fu_path, &meta, failed_rows, verbose)?;
     }
     let t_output = t_output.elapsed();
     if let (Some(mpath), Some(m)) = (metrics_json.as_ref(), pooled_metrics) {
@@ -1176,7 +1182,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
             events: indel_events.as_deref(),
             opportunities: indel_opportunities.as_deref(),
             meta: &[
-                indel_meta("dada-pseudo", Some(&error_model), use_err_in),
+                side_meta("dada-pseudo", Some(&error_model), use_err_in, &resolved.run),
                 vec![
                     ("round", "2".to_string()),
                     (
@@ -2339,7 +2345,7 @@ impl<'a> SampleSink<'a> {
     ) -> io::Result<()> {
         if let Some(path) = failed_uniques {
             let rows = self.failed.into_inner().unwrap();
-            write_failed_uniques(self.tag, path, rows, self.verbose)?;
+            write_failed_uniques(self.tag, path, indels.meta, rows, self.verbose)?;
         }
         let reports = self.indels.into_inner().unwrap();
         if !reports.is_empty() {
@@ -2360,10 +2366,11 @@ impl<'a> SampleSink<'a> {
 fn write_failed_uniques(
     tag: &str,
     path: &Path,
+    meta: misc::TsvMeta,
     rows: Vec<failed_uniques::Row>,
     verbose: bool,
 ) -> io::Result<()> {
-    let n = failed_uniques::write_tsv(path, rows)?;
+    let n = failed_uniques::write_tsv(path, meta, rows)?;
     if verbose {
         eprintln!(
             "[{tag}] wrote {n} failed-unique row(s) to {}",
@@ -2411,7 +2418,7 @@ fn mark_round2_priors(
 }
 
 /// Where to write the `--indel-events` / `--indel-opportunities` TSVs (#291),
-/// and the run identity for their `#` header.
+/// and the run identity for the `#` header of every side TSV.
 #[derive(Clone, Copy)]
 struct IndelRequest<'a> {
     events: Option<&'a Path>,
@@ -2419,14 +2426,15 @@ struct IndelRequest<'a> {
     meta: indel_events::Meta<'a>,
 }
 
-/// The `#` header of the indel TSVs. The error model is named by path until
-/// it carries an identity of its own (#297).
-fn indel_meta(
+/// The `#` header of the side TSVs (`--failed-uniques`, the indel tables):
+/// the run's tags and error-model identity, as in the dada output's `params`.
+fn side_meta(
     tag: &str,
     error_model: Option<&Path>,
     use_err_in: bool,
+    run: &DadaRunParams,
 ) -> Vec<(&'static str, String)> {
-    vec![
+    let mut meta = vec![
         ("dada2_rs_command", tag.to_string()),
         ("dada2_rs_version", misc::DADA2_RS_VERSION.to_string()),
         (
@@ -2442,7 +2450,17 @@ fn indel_meta(
             }
             .to_string(),
         ),
-    ]
+    ];
+    for (k, v) in [
+        ("errfun", &run.errfun),
+        ("err_md5", &run.err_md5),
+        ("err_refit_md5", &run.err_refit_md5),
+    ] {
+        if let Some(v) = v {
+            meta.push((k, v.clone()));
+        }
+    }
+    meta
 }
 
 /// Write the indel tables of per-sample runs, sorted by sample so concurrent

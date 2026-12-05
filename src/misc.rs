@@ -750,6 +750,16 @@ fn format_allocation(
     (desc, warn)
 }
 
+/// Run identity written as `# key: value` lines above a TSV's column header.
+pub type TsvMeta<'a> = &'a [(&'static str, String)];
+
+pub fn write_tsv_meta(w: &mut impl std::io::Write, meta: TsvMeta) -> std::io::Result<()> {
+    for (k, v) in meta {
+        writeln!(w, "# {k}: {v}")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
