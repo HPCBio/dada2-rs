@@ -6,6 +6,9 @@ Reads a combination of JSON outputs and emits a TSV with one row per sample.
 Inputs
 ------
 -f | --filter-and-trim   one or more filter-and-trim JSONs (one per sample)
+-r | --derep             one or more derep JSONs (one per sample; forward reads
+                         for paired-end runs)
+     --derep-rev         reverse-read derep JSONs (paired-end only)
 -d | --dada              one (single-end) or two (paired-end: R1, R2) make-sequence-table
                          JSONs built from the per-sample dada / dada-pooled outputs
 -m | --merge-pairs       a single merge-pairs JSON (paired-end only)
@@ -14,8 +17,15 @@ Inputs
 Output columns are emitted only when the corresponding input was supplied.
 For paired-end runs (two --dada files) the denoised columns are split into
 `denoisedF` and `denoisedR`; for single-end runs there is one `denoised`
-column.  Samples present in some steps but not others get 0 in the missing
-columns.
+column.  The derep columns split the same way (`uniquesF`, `uniquesR`, ...)
+when --derep-rev is given.  Samples present in some steps but not others get 0
+in the missing columns.
+
+Derep columns: `uniques` (unique sequences), `singletons` (uniques seen once),
+`unique_frac` (uniques / reads in the derep JSON) and `singleton_frac`
+(singletons / uniques).  A high unique fraction makes `dada-pooled` costly; the
+singleton fraction is a cheap diversity proxy.  Counting singletons reads each
+derep JSON whole, so large derep files are slow to load.
 """
 
 from __future__ import annotations
@@ -39,7 +49,18 @@ def _open_json(path: Path) -> Any:
 
 
 def _unwrap(doc: Any, expected_types: set[str]) -> dict:
-    """Strip the {type, data} envelope our subcommands wrap outputs in."""
+    """Check the producing subcommand and return the payload.
+
+    Outputs are flat objects tagged with `dada2_rs_command`; the older
+    {type, data} envelope is still accepted.
+    """
+    if isinstance(doc, dict) and "dada2_rs_command" in doc:
+        if doc["dada2_rs_command"] not in expected_types:
+            raise ValueError(
+                f"unexpected JSON from '{doc['dada2_rs_command']}'; "
+                f"expected one of {sorted(expected_types)}"
+            )
+        return doc
     if isinstance(doc, dict) and "type" in doc and "data" in doc:
         if doc["type"] not in expected_types:
             raise ValueError(
@@ -49,20 +70,54 @@ def _unwrap(doc: Any, expected_types: set[str]) -> dict:
     return doc
 
 
+def _load(path: Path, expected_types: set[str]) -> dict:
+    """Read a JSON output and check which subcommand wrote it."""
+    try:
+        return _unwrap(_open_json(path), expected_types)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from None
+
+
 def load_filter_trim(paths: list[Path], counts: dict[str, dict[str, int]]) -> None:
     for p in paths:
-        data = _unwrap(_open_json(p), {"filter-and-trim"})
+        data = _load(p, {"filter-and-trim"})
         sample = data["sample"]
         row = counts.setdefault(sample, {})
         row["input"] = int(data.get("reads_in", 0))
         row["filtered"] = int(data.get("reads_out", 0))
 
 
+DEREP_COLS = ("uniques", "singletons", "unique_frac", "singleton_frac")
+
+
+def load_derep(paths: list[Path], counts: dict[str, dict[str, Any]], suffix: str) -> None:
+    """Add unique and singleton counts from per-sample derep JSONs."""
+    seen: set[str] = set()
+    for p in paths:
+        # `sample` writes the same per-sample layout as `derep`.
+        data = _load(p, {"derep", "sample"})
+        sample = data["sample"]
+        if sample in seen:
+            raise SystemExit(
+                f"sample '{sample}' appears twice in one derep list ({p}); "
+                "pass reverse-read derep JSONs with --derep-rev"
+            )
+        seen.add(sample)
+        reads = int(data.get("total_reads", 0))
+        uniques = int(data.get("unique_sequences", 0))
+        singletons = sum(1 for u in data.get("uniques", []) if u.get("count") == 1)
+        row = counts.setdefault(sample, {})
+        row["uniques" + suffix] = uniques
+        row["singletons" + suffix] = singletons
+        row["unique_frac" + suffix] = f"{uniques / reads:.4f}" if reads else "NA"
+        row["singleton_frac" + suffix] = f"{singletons / uniques:.4f}" if uniques else "NA"
+
+
 def _load_seqtab_rowsums(path: Path) -> dict[str, int]:
     """Read a sequence-table JSON (any table-producing subcommand) and return
     {sample: row-sum} per sample."""
-    data = _unwrap(
-        _open_json(path),
+    data = _load(
+        path,
         {
             "make-sequence-table",
             "remove-bimera-denovo",
@@ -98,7 +153,7 @@ def load_dada_seqtabs(paths: list[Path], counts: dict[str, dict[str, int]]) -> b
 def load_merge_pairs(path: Path | None, counts: dict[str, dict[str, int]]) -> None:
     if path is None:
         return
-    data = _unwrap(_open_json(path), {"merge-pairs"})
+    data = _load(path, {"merge-pairs"})
     for entry in data.get("samples", []):
         sample = entry["sample"]
         row = counts.setdefault(sample, {})
@@ -127,6 +182,23 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="JSON",
         help="One or more filter-and-trim output JSONs (one per sample).",
+    )
+    ap.add_argument(
+        "-r",
+        "--derep",
+        nargs="+",
+        type=Path,
+        default=[],
+        metavar="JSON",
+        help="One or more derep JSONs, one per sample (forward reads if paired).",
+    )
+    ap.add_argument(
+        "--derep-rev",
+        nargs="+",
+        type=Path,
+        default=[],
+        metavar="JSON",
+        help="Reverse-read derep JSONs, one per sample (paired-end only).",
     )
     ap.add_argument(
         "-d",
@@ -171,15 +243,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    if args.derep_rev and not args.derep:
+        ap.error("--derep-rev needs --derep for the forward reads")
+
     if not (
         args.filter_and_trim
+        or args.derep
         or args.dada
         or args.merge_pairs
         or args.seqtab
         or args.length_filtered
     ):
         ap.error(
-            "supply at least one of --filter-and-trim / --dada / --merge-pairs / --seqtab / --length-filtered"
+            "supply at least one of --filter-and-trim / --derep / --dada / --merge-pairs / --seqtab / --length-filtered"
         )
 
     if args.merge_pairs is not None and len(args.dada) < 2:
@@ -187,17 +263,27 @@ def main(argv: list[str] | None = None) -> int:
             "--merge-pairs is only meaningful with paired-end --dada (two seq tables)"
         )
 
-    counts: dict[str, dict[str, int]] = {}
-    load_filter_trim(args.filter_and_trim, counts)
-    paired = load_dada_seqtabs(args.dada, counts)
-    load_merge_pairs(args.merge_pairs, counts)
-    load_seqtab(args.length_filtered, counts, "prefiltered")
-    load_seqtab(args.seqtab, counts, "nochim")
-    # print(counts)
+    derep_paired = bool(args.derep_rev)
+    counts: dict[str, dict[str, Any]] = {}
+    try:
+        load_filter_trim(args.filter_and_trim, counts)
+        load_derep(args.derep, counts, "F" if derep_paired else "")
+        load_derep(args.derep_rev, counts, "R")
+        paired = load_dada_seqtabs(args.dada, counts)
+        load_merge_pairs(args.merge_pairs, counts)
+        load_seqtab(args.length_filtered, counts, "prefiltered")
+        load_seqtab(args.seqtab, counts, "nochim")
+    except ValueError as e:
+        ap.error(str(e))
 
     cols: list[str] = []
     if args.filter_and_trim:
         cols += ["input", "filtered"]
+    if args.derep:
+        if derep_paired:
+            cols += [c + "F" for c in DEREP_COLS] + [c + "R" for c in DEREP_COLS]
+        else:
+            cols += list(DEREP_COLS)
     if args.dada:
         cols += ["denoisedF", "denoisedR"] if paired else ["denoised"]
     if args.merge_pairs is not None:
