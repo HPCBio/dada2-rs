@@ -186,6 +186,12 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
+- `assign-taxonomy` and `assign-species` uppercase query and reference
+  sequences as they read them, as R does (#400). Lowercase or soft-masked
+  input lost every k-mer and match it held: with a lowercased training set,
+  285 of 300 test assignments changed. Uppercase input is unaffected, which
+  includes SILVA's DADA2 files. `assign-taxonomy` now reports query sequences
+  in uppercase; `assign-species` still echoes them as given, like R.
 - `assign-species` applies R's `addSpecies` genus check in full (#391). It
   kept a species when the matching references carried more than one genus
   name, and its `matchGenera` read the split-genus forms the wrong way round
