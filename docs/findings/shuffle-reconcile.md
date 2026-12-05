@@ -37,8 +37,8 @@ pass, the reconcile restores them:
 
 ## The accounting
 
-Measured first, with nothing built (instrumentation branch
-`perf/shuffle-account-358`, job 33763, NovaSeq, 48 threads):
+Measured first, with nothing built (instrumentation tag
+`archive/perf/shuffle-account-358`, job 33763, NovaSeq, 48 threads):
 
 | part | time | work | what it changed |
 |---|---|---|---|
@@ -117,8 +117,8 @@ Peak RSS is unchanged on every pool.
 
 ## Cut 3: A1 walks members
 
-With cuts 1 and 2 in, collect was 113 s on NovaSeq. An accounting run
-(branch `perf/shuffle-a1-account-358`, job 33952) split it into A1's scan for
+With cuts 1 and 2 in, collect was 113 s on NovaSeq. An accounting run (tag
+`archive/perf/shuffle-a1-account-358`, job 33952) split it into A1's scan for
 fallen clusters (4 s), A1's walk (~100 s) and A2 (8 s). A1 walked 29.3 G
 comp-vec pairs to find 2.51 G raws whose incumbent had fallen.
 
