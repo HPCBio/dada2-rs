@@ -34,7 +34,9 @@ There is no `--prior`: pseudo-pooling derives its own prior set from round 1.
 [`dada`](dada.md#error-model).
 
 **`--reestimate-err-between-rounds`** — re-fit the error model from round 1 and
-use it for round 2, instead of using the supplied model for both rounds.
+use it for round 2, instead of using the supplied model for both rounds. The
+output records the re-fitted matrix's hash as `params.err_refit_md5`
+([error-model identity](dada.md#output)).
 
 This exists because R implements pseudo-pooling as two turns of the
 self-consistency loop rather than two `dada()` calls, and re-fits

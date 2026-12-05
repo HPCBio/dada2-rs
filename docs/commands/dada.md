@@ -206,6 +206,25 @@ alignment of each correct member to its centre. Under `dada-pooled` it is the
 pooled cluster's value in every sample, as R reports it. `merge-pairs` uses it
 to choose the base at an overlap mismatch.
 
+**Error-model identity** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
+`params` names the model each sample was denoised with, under all three modes:
+
+| field | meaning |
+| --- | --- |
+| `error_model` | the model's file name |
+| `errfun` | the errfun that fitted it, from the model's own `params` |
+| `use_err_in` | `true` when `--use-err-in` chose `err_in`; omitted otherwise |
+| `err_md5` | MD5 of the chosen matrix |
+| `err_refit_md5` | `dada-pseudo --reestimate-err-between-rounds` only: MD5 of the re-fitted matrix round 2 used |
+| `err_extended_nq` | the quality columns the matrix was widened to, repeating its last column, when this sample's qualities ran past it; omitted otherwise |
+
+The hash is over the 16 × `nq` rates, row-major, each as 8 little-endian
+float64 bytes, so it ignores JSON formatting and the version tag. Two models
+with equal `err_md5` are the same matrix. In Python:
+`hashlib.md5(numpy.asarray(m["err_out"], "<f8").tobytes()).hexdigest()`.
+Under `dada-pooled`, `err_extended_nq` is the pool's and so is the same in every
+sample.
+
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 

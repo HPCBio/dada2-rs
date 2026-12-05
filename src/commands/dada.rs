@@ -492,6 +492,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let t_dada = t_dada.elapsed();
     let pooled_metrics = result.metrics.take();
+    run_params.err_extended_nq = result.err_extended_ncol;
     let rss_after_dada = misc::peak_rss_kb();
     if verbose {
         eprintln!(
@@ -1098,6 +1099,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
                 err_params.errfun,
             );
         }
+        resolved.run.err_refit_md5 = Some(err_matrix_md5(&new_err));
         resolved.params.err_mat = new_err;
         resolved.run.reestimated_err_between_rounds = true;
     }
@@ -1265,6 +1267,23 @@ struct DadaRunParams {
     /// must say so, since the `--error-model` path alone no longer describes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reestimated_err_between_rounds: bool,
+    /// Error-model identity (#297): its file name, the errfun that fitted it,
+    /// and the MD5 of the matrix denoising used ([`err_matrix_md5`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errfun: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_err_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_md5: Option<String>,
+    /// MD5 of the round-2 matrix when `reestimated_err_between_rounds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_refit_md5: Option<String>,
+    /// Quality columns this sample's matrix was widened to, repeating the last
+    /// one, when its data ran past the model; with `err_md5` it pins the matrix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_extended_nq: Option<usize>,
     /// How `dada-pooled` ordered tied uniques (#260); pooled runs only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pool_tiebreak: Option<derep::PoolTiebreak>,
@@ -1415,6 +1434,7 @@ fn resolve_dada_params(
     resolve_dada_params_with(
         Some(LoadedModel {
             path: error_model,
+            use_err_in,
             err_mat,
             nq,
             params: em.params,
@@ -1432,9 +1452,22 @@ fn resolve_dada_params(
     )
 }
 
+/// MD5 of an error matrix as denoising reads it: the 16 × nq rates row-major,
+/// each as little-endian f64 bytes. Independent of the JSON's formatting and
+/// tags, so two files holding the same model hash alike.
+fn err_matrix_md5(err_mat: &[f64]) -> String {
+    use md5::{Digest as _, Md5};
+    let mut h = Md5::new();
+    for v in err_mat {
+        h.update(v.to_le_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
 /// An error model read by [`resolve_dada_params`].
 struct LoadedModel<'a> {
     path: &'a Path,
+    use_err_in: bool,
     /// The matrix chosen by `--use-err-in`, flattened 16 × `nq`.
     err_mat: Vec<f64>,
     nq: usize,
@@ -1488,10 +1521,11 @@ fn resolve_dada_params_with(
         batch_align,
     } = experimental;
     let unoise = partition.birth_rule == Some(dada::BirthRule::Unoise);
-    let (err_mat, nq, model_path, em_params) = match model {
-        Some(m) => (m.err_mat, m.nq, Some(m.path), m.params),
-        None => (Vec::new(), 0, None, None),
+    let (err_mat, nq, model_path, em_params, use_err_in) = match model {
+        Some(m) => (m.err_mat, m.nq, Some(m.path), m.params, m.use_err_in),
+        None => (Vec::new(), 0, None, None, false),
     };
+    let err_md5 = model_path.map(|_| err_matrix_md5(&err_mat));
     let p = em_params.as_ref();
     macro_rules! resolve {
         ($cli:expr, $em_field:ident, $default:expr) => {{
@@ -1737,6 +1771,15 @@ fn resolve_dada_params_with(
         n_prior: 0,
         // Set only by dada-pseudo, after round 1, if the re-fit actually ran.
         reestimated_err_between_rounds: false,
+        error_model: model_path.map(file_basename),
+        errfun: em_params
+            .as_ref()
+            .map(|p| p.errfun.clone())
+            .filter(|f| !f.is_empty()),
+        use_err_in,
+        err_md5,
+        err_refit_md5: None,
+        err_extended_nq: None,
         pool_tiebreak: None,
         indel_lambda: None,
         partition: None,
@@ -2618,6 +2661,7 @@ fn denoise_and_serialize(
 
     let mut run_params = run_params.clone();
     run_params.n_prior = raw_inputs.iter().filter(|r| r.prior).count();
+    run_params.err_extended_nq = result.err_extended_ncol;
 
     let failed = if collect_failed {
         result
