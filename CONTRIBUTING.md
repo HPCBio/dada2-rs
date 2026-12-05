@@ -20,6 +20,12 @@ Tests run on the `test-opt` profile: release optimisation with debug assertions
 on. Plain `cargo test` works but is ~15× slower, and `--release` skips the
 debug-assertion cross-checks some tests depend on.
 
+The documentation site builds with [Zensical](https://zensical.org) through
+[uv](https://docs.astral.sh/uv/): `just docs-serve` (or `make docs-serve`)
+serves it with live reload, and `just docs-build` writes it to `site/`. uv
+installs the version `docs/requirements.txt` pins, the one ReadTheDocs uses, so
+there is nothing to install by hand.
+
 ## How to contribute
 
 1. **Open an issue first** for any non-trivial change so we can discuss the approach before you invest time implementing it.

@@ -86,13 +86,17 @@ clippy-x86:
 test *args:
     cargo test --profile test-opt {{feat}} {{args}}
 
+# Zensical at the version docs/requirements.txt pins, the one ReadTheDocs uses.
+# Override to use your own install: just zensical=zensical docs-build
+zensical := "uv run --no-project --with-requirements docs/requirements.txt zensical"
+
 # live-reload docs site (Zensical)
 docs-serve:
-    zensical serve
+    {{zensical}} serve
 
 # build static docs site (Zensical)
 docs-build:
-    zensical build
+    {{zensical}} build
 
 clean:
     cargo clean
