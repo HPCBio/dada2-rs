@@ -53,6 +53,8 @@ python3 scripts/track_reads.py \
 | Flag | Input |
 |---|---|
 | `-f`, `--filter-and-trim` | one or more `filter-and-trim` JSONs, one per sample |
+| `-r`, `--derep` | one or more `derep` (or `sample`) JSONs, one per sample; forward reads if paired |
+| `--derep-rev` | reverse-read `derep` JSONs, one per sample; needs `--derep` |
 | `-d`, `--dada` | one (single-end) or two (paired: R1 R2) `make-sequence-table` JSONs built from the per-sample `dada` outputs |
 | `-m`, `--merge-pairs` | `merge-pairs` JSON; omit for single-end |
 | `-l`, `--length-filtered` | optional sequence table filtered by ASV length |
@@ -61,7 +63,36 @@ python3 scripts/track_reads.py \
 
 Every input is optional, so the table can be built for whichever steps a run
 actually has. Samples missing from a step get `0` in that column rather than
-being dropped.
+being dropped. Each input is checked against the `dada2_rs_command` that wrote
+it, so a file passed to the wrong flag is an error, not a silent zero.
+
+### Derep columns
+
+`--derep` adds four columns per read direction (suffixed `F` / `R` when
+`--derep-rev` is given):
+
+| Column | Meaning |
+|---|---|
+| `uniques` | unique sequences in the sample |
+| `singletons` | unique sequences seen exactly once |
+| `unique_frac` | `uniques` / reads in the derep JSON |
+| `singleton_frac` | `singletons` / `uniques` |
+
+The unique fraction sizes a pooled run: `dada-pooled` holds every sample's
+uniques at once, so a high fraction across many samples points to `dada-pseudo`
+instead. The singleton fraction is a cheap per-sample diversity proxy. Counting
+singletons reads each derep JSON in full, which is slow for very large samples.
+
+```bash
+for s in filtered/fwd/*.fastq.gz; do
+    n=$(basename "$s" .fastq.gz)
+    dada2-rs derep "$s" --sample-name "$n" -o "derep_fwd/$n.json"
+done
+python3 scripts/track_reads.py -f filtered/*.filter.json -r derep_fwd/*.json
+```
+
+Paired runs reuse each sample name in `fwd/` and `rev/`, so the reverse files go
+to `--derep-rev`. A sample name repeated within one list is an error.
 
 ## `examples/import_mia.R`
 
