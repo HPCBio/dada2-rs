@@ -258,21 +258,21 @@ from the pooled runs above.
 
 | Dataset | Step | dada2-rs wall (s) | R wall (s) | Speedup | dada2-rs peak (MB) | R peak (MB) | Peak RSS (rs÷R) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| MiSeq SOP (724 ASVs) | taxonomy | 44.9 | 92.6 | **2.1×** | 2220 | 3901 | **0.57×** |
-| | species | 1.8 | 33.1 | **18.8×** | 567 | 4171 | **0.14×** |
-| NovaSeq 16S (26,749 ASVs) | taxonomy | 434.0 | 465.0 | 1.07× | 2335 | 6201 | **0.38×** |
-| | species | 6.2 | 324.3 | **52×** | 2105 | 42052 | **0.05×** |
-| PacBio HiFi (2,048 ASVs) | taxonomy | 481.0 | 452.8 | *0.94×* | 5934 | 8196 | **0.72×** |
+| MiSeq SOP (724 ASVs) | taxonomy | 2.7 | 92.6 | **34×** | 2312 | 3901 | **0.59×** |
+| | species | 1.6 | 33.1 | **21×** | 556 | 4171 | **0.13×** |
+| NovaSeq 16S (26,749 ASVs) | taxonomy | 8.5 | 465.0 | **55×** | 2326 | 6201 | **0.38×** |
+| | species | 5.8 | 324.3 | **56×** | 1659 | 42052 | **0.04×** |
+| PacBio HiFi (2,048 ASVs) | taxonomy | 28.8 | 452.8 | **16×** | 5937 | 8196 | **0.72×** |
 
 - **Memory is the risk the reference size posed, and it holds.** On full SILVA
   (452,055 references) dada2-rs peaks at 2.3 GB on V4 and V3–V4 ASVs and
   5.9 GB on full-length 16S, below R in every case. R's `addSpecies` peaks at
   41 GB on NovaSeq.
-- **Classification runs at R's speed.** With thousands of queries, both tools
-  spend their time classifying, and dada2-rs is between 6% slower (PacBio) and
-  7% faster (NovaSeq). With few queries, start-up dominates: on MiSeq dada2-rs
-  keeps 5.4 of 48 cores busy and R 3.0.
-- **Species assignment is 19–52× faster**, since R's step runs on one core.
+- **Classification is 16–55× faster than R.** It ran at R's speed until #396
+  built the model table in parallel and stored it k-mer-major, so each query
+  k-mer adds to every genus at once. On MiSeq, reading the reference now
+  dominates: dada2-rs keeps 5.7 of 48 cores busy.
+- **Species assignment is 21–56× faster**, since R's step runs on one core.
 - **Assignments agree with R as closely as each tool agrees with itself.**
   dada2-rs and R differ on no more rows than either tool does between two seeds
   (table below). Every difference is a call on one side and NA on the other,
@@ -298,21 +298,24 @@ Reference size, NovaSeq 16S, taxonomy only, training set subsampled at random:
 
 | References | dada2-rs wall (s) | R wall (s) | dada2-rs peak (MB) | R peak (MB) |
 |---:|---:|---:|---:|---:|
-| 10,000 | 145.5 | 149.8 | 780 | 3345 |
-| 50,000 | 298.8 | 288.0 | 1146 | 3983 |
-| 150,000 | 378.7 | 371.9 | 1580 | 4795 |
-| 452,055 (full) | 434.0 | 465.0 | 2335 | 6201 |
+| 10,000 | 1.6 | 149.8 | 763 | 3345 |
+| 50,000 | 3.5 | 288.0 | 1162 | 3983 |
+| 150,000 | 6.4 | 371.9 | 1587 | 4795 |
+| 452,055 (full) | 8.5 | 465.0 | 2326 | 6201 |
 
 Setup:
 
-- dada2-rs `0.6.0-dev.g041d95d`, `release-native`; R 4.6.2 with DADA2 1.42.0 in
-  the TADA image.
+- dada2-rs `0.6.0-dev.ged8a4ca0`, `release-native` (job 37632); R 4.6.2 with
+  DADA2 1.42.0 in the TADA image (jobs 36965, 37018, 37019). The agreement
+  table was measured with `0.6.0-dev.g041d95d`, whose assignments the #396
+  build reproduces exactly.
 - Illumina: `silva_nr99_v138.2_toGenus_trainset.fa.gz` then
   `silva_v138.2_assignSpecies.fa.gz`. PacBio: the 7-level
   `silva_nr99_v138.2_toSpecies_trainset.fa.gz`, no species step.
 - `--min-boot 50`, no reverse-complement search, 48 threads on both
   (`multithread=48` in R), `--numa bind`, one exclusive node.
-- 2 reps per tool, within 1%; the tables show rep 1. Jobs 36965, 37018, 37019.
+- 2 reps per tool, within 1% (dada2-rs species on NovaSeq: 3%); the tables
+  show rep 1.
 - Harness: `dev/benchmark/bench_taxonomy.py` (timing, control channels) and
   `dev/benchmark/compare_taxonomy.py` (per-level comparison).
 
