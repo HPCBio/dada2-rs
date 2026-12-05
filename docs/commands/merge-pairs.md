@@ -121,6 +121,15 @@ output.
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 
+The output's `params` records the merge settings that shape the result:
+`min_overlap`, `max_mismatch`, `return_rejects`, `just_concatenate`,
+`rescue_unmerged`, `concat_nnn_len` and `trim_overhang`. Each sample records the
+dada runs behind its reads as `fwd_dada` and `rev_dada`: each input's
+`dada2_rs_command`, `dada2_rs_version` and `params`. `make-sequence-table`
+carries all of it into the table's
+[provenance](make-sequence-table.md#output)
+([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
+
 ## Diagnostics
 
 **`--check-sample-ids`** — verify that the forward and reverse dada JSONs carry

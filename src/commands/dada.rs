@@ -1007,6 +1007,8 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
         sequences,
         counts,
         sample_sources: None,
+        provenance: None,
+        sample_provenance: None,
     };
 
     // ---- Select round-2 priors via R's PSEUDO rule ----

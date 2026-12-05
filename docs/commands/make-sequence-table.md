@@ -44,6 +44,30 @@ them. The choice is about ecosystem consistency, not cryptographic strength.
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 
+**Provenance** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)). The
+table records how each sample was denoised. `provenance` lists each distinct
+record once, and `sample_provenance`, parallel to `samples`, gives each sample's
+entries pointing into it:
+
+| record field | meaning |
+| --- | --- |
+| `dada2_rs_command`, `dada2_rs_version` | the tags of the input that sample came from |
+| `params` | the input's `params`: a dada run's, including its [error-model identity](dada.md#output), or the [`merge-pairs` settings](merge-pairs.md#output) |
+| `fwd`, `rev` | a `merge-pairs` input's forward and reverse dada records, each with the fields above |
+
+A dada run's `n_prior` and `err_extended_nq` differ by sample, so they move off
+the record onto the sample's entry, and a run's samples share one record:
+
+```json
+"sample_provenance": [[{"record": 0, "n_prior": 134}], ...]
+"sample_provenance": [[{"record": 0, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}}], ...]
+```
+
+The second form is a `merge-pairs` sample. `remove-bimera-denovo` and
+`collapse-no-mismatch` keep both fields. `merge-sequence-tables` re-indexes
+them, and a sample summed under `--repeats sum` lists one entry per table.
+Tables and `merge-pairs` files written before #297 carry none.
+
 ## See also
 
 - [`remove-bimera-denovo`](remove-bimera-denovo.md) — the usual next step

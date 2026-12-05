@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use crate::sequence_table::{HashAlgo, OrderBy, SequenceTable, order_columns};
+use crate::sequence_table::{
+    HashAlgo, OrderBy, ProvenanceIndex, SampleProvenance, SequenceTable, order_columns,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeats {
@@ -105,6 +107,22 @@ fn validate(t: &LabelledTable, hash: HashAlgo) -> io::Result<()> {
         && src.len() != tab.samples.len()
     {
         return Err(bad("sample_sources and samples lengths differ".into()));
+    }
+    match (&tab.provenance, &tab.sample_provenance) {
+        (None, None) => {}
+        (Some(recs), Some(idx)) => {
+            if idx.len() != tab.samples.len() {
+                return Err(bad("sample_provenance and samples lengths differ".into()));
+            }
+            if idx.iter().flatten().any(|e| e.record >= recs.len()) {
+                return Err(bad("sample_provenance indexes past provenance".into()));
+            }
+        }
+        _ => {
+            return Err(bad(
+                "provenance and sample_provenance must appear together".into()
+            ));
+        }
     }
     // Merged ids are re-derived, so an input hashed differently would silently
     // change every id the user already has (#311).
@@ -226,6 +244,8 @@ pub fn merge_sequence_tables(
     let mut counts = vec![vec![0u64; sequences.len()]; samples.len()];
     let mut sources: Vec<Vec<String>> = vec![Vec::new(); samples.len()];
     let mut contributions = vec![0usize; samples.len()];
+    let mut provenance = ProvenanceIndex::default();
+    let mut sample_provenance: Vec<Vec<SampleProvenance>> = vec![Vec::new(); samples.len()];
     for t in &inputs {
         let cols: Vec<usize> = t
             .table
@@ -248,8 +268,21 @@ pub fn merge_sequence_tables(
                     sources[i].push(f.clone());
                 }
             }
+            if let (Some(recs), Some(idx)) = (&t.table.provenance, &t.table.sample_provenance) {
+                for e in &idx[r] {
+                    let e = SampleProvenance {
+                        record: provenance.intern(&recs[e.record]),
+                        fields: e.fields.clone(),
+                    };
+                    if !sample_provenance[i].contains(&e) {
+                        sample_provenance[i].push(e);
+                    }
+                }
+            }
         }
     }
+    // Tables from before #297 carry none; say nothing rather than claim empty.
+    let any_provenance = inputs.iter().any(|t| t.table.provenance.is_some());
     report.summed_samples = samples
         .iter()
         .zip(&contributions)
@@ -266,6 +299,8 @@ pub fn merge_sequence_tables(
             sequence_ids,
             counts,
             sample_sources: Some(sources),
+            provenance: any_provenance.then(|| provenance.into_records()),
+            sample_provenance: any_provenance.then_some(sample_provenance),
         },
         report,
     ))
@@ -282,6 +317,8 @@ mod tests {
             sequence_ids: seqs.iter().map(|s| HashAlgo::Md5.digest(s)).collect(),
             counts: counts.iter().map(|r| r.to_vec()).collect(),
             sample_sources: None,
+            provenance: None,
+            sample_provenance: None,
         }
     }
 

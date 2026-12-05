@@ -315,6 +315,8 @@ fn drop_columns(table: SequenceTable, bimeric: &[bool]) -> SequenceTable {
         sequence_ids,
         counts,
         sample_sources: table.sample_sources,
+        provenance: table.provenance,
+        sample_provenance: table.sample_provenance,
     }
 }
 
@@ -368,6 +370,8 @@ fn zero_and_drop(
         sequence_ids,
         counts,
         sample_sources: table.sample_sources,
+        provenance: table.provenance,
+        sample_provenance: table.sample_provenance,
     }
 }
 

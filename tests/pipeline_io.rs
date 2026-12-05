@@ -823,3 +823,175 @@ fn compress_level_changes_bytes_not_content() {
     assert!(small.len() < fast.len(), "level 9 not smaller than level 1");
     assert_eq!(fast_json, small_json, "decompressed JSON differs by level");
 }
+
+/// Sequence tables carry how each sample was denoised (#297): the dada run's
+/// tags and `params`, nested under `merge-pairs` for paired reads, each
+/// distinct record once, through every later table step.
+#[test]
+fn sequence_tables_carry_denoising_provenance() {
+    let dir = scratch("seqtab_provenance");
+    let err = err_model();
+    let fq = |name: &str| fixture(&format!("{name}.fastq.gz"));
+    let read = |p: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+
+    let (fwd, rev) = (dir.join("F"), dir.join("R"));
+    for (pair, out) in [(["sam1F", "sam2F"], &fwd), (["sam1R", "sam2R"], &rev)] {
+        run(&[
+            "dada",
+            &s(&fq(pair[0])),
+            &s(&fq(pair[1])),
+            "--error-model",
+            &s(&err),
+            "--output-dir",
+            &s(out),
+            "--threads",
+            "1",
+        ]);
+    }
+    let dada_f = read(&fwd.join("sam1F.json"));
+    let dada_r = read(&rev.join("sam1R.json"));
+    // The shared record holds `params` minus the per-sample fields.
+    let shared = |v: &serde_json::Value| {
+        let mut p = v["params"].clone();
+        p.as_object_mut().unwrap().remove("n_prior");
+        p
+    };
+    use serde_json::json;
+
+    // Single-end: both samples share one record, the dada output's own.
+    let single = dir.join("single.json");
+    run(&[
+        "make-sequence-table",
+        &s(&fwd.join("sam1F.json")),
+        &s(&fwd.join("sam2F.json")),
+        "-o",
+        &s(&single),
+    ]);
+    let t = read(&single);
+    assert_eq!(t["provenance"].as_array().unwrap().len(), 1);
+    let one = json!({"record": 0, "n_prior": 0});
+    assert_eq!(t["sample_provenance"], json!([[one], [one]]));
+    let rec = &t["provenance"][0];
+    assert_eq!(rec["dada2_rs_command"], "dada");
+    assert_eq!(rec["dada2_rs_version"], dada_f["dada2_rs_version"]);
+    assert_eq!(rec["params"], shared(&dada_f));
+
+    // Paired: merge-pairs records both reads' runs, and the table nests them.
+    let merged = dir.join("merged.json");
+    run(&[
+        "merge-pairs",
+        "--fwd-dada",
+        &s(&fwd.join("sam1F.json")),
+        &s(&fwd.join("sam2F.json")),
+        "--rev-dada",
+        &s(&rev.join("sam1R.json")),
+        &s(&rev.join("sam2R.json")),
+        "--fwd-fastq",
+        &s(&fq("sam1F")),
+        &s(&fq("sam2F")),
+        "--rev-fastq",
+        &s(&fq("sam1R")),
+        &s(&fq("sam2R")),
+        "-o",
+        &s(&merged),
+    ]);
+    let m = read(&merged);
+    assert_eq!(m["samples"][0]["fwd_dada"]["params"], dada_f["params"]);
+    assert_eq!(m["samples"][0]["rev_dada"]["params"], dada_r["params"]);
+    let paired = dir.join("paired.json");
+    run(&["make-sequence-table", &s(&merged), "-o", &s(&paired)]);
+    let t = read(&paired);
+    let rec = &t["provenance"][0];
+    assert_eq!(rec["dada2_rs_command"], "merge-pairs");
+    assert_eq!(rec["params"], m["params"]);
+    assert_eq!(m["params"]["min_overlap"], 12);
+    assert!(m["params"].get("verbose").is_none());
+    assert_eq!(rec["fwd"]["params"], shared(&dada_f));
+    assert_eq!(rec["rev"]["params"], shared(&dada_r));
+    let pair = json!({"record": 0, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}});
+    assert_eq!(t["sample_provenance"], json!([[pair], [pair]]));
+
+    // Later steps keep it; a summed sample lists both tables' records.
+    let nochim = dir.join("nochim.json");
+    run(&["remove-bimera-denovo", &s(&paired), "-o", &s(&nochim)]);
+    let collapsed = dir.join("collapsed.json");
+    run(&["collapse-no-mismatch", &s(&nochim), "-o", &s(&collapsed)]);
+    for p in [&nochim, &collapsed] {
+        let v = read(p);
+        assert_eq!(v["provenance"], t["provenance"], "{}", p.display());
+        assert_eq!(v["sample_provenance"], t["sample_provenance"]);
+    }
+    let both = dir.join("both.json");
+    run(&[
+        "merge-sequence-tables",
+        &s(&single),
+        &s(&collapsed),
+        "--repeats",
+        "sum",
+        "-o",
+        &s(&both),
+    ]);
+    let v = read(&both);
+    let names: Vec<&str> = v["provenance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["dada2_rs_command"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["dada", "merge-pairs"]);
+    let pair1 = json!({"record": 1, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}});
+    assert_eq!(v["sample_provenance"], json!([[one, pair1], [one, pair1]]));
+
+    // Priors: n_prior differs by sample, yet the run keeps one record. sam1F's
+    // ASVs as priors match its own uniques and none of the reverse reads'.
+    let priors = dir.join("priors.fasta");
+    let fasta: String = dada_f["asvs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, a)| format!(">p{i}\n{}\n", a["sequence"].as_str().unwrap()))
+        .collect();
+    std::fs::write(&priors, fasta).unwrap();
+    let with_priors = dir.join("priors");
+    run(&[
+        "dada",
+        &s(&fq("sam1F")),
+        &s(&fq("sam1R")),
+        "--error-model",
+        &s(&err),
+        "--prior",
+        &s(&priors),
+        "--output-dir",
+        &s(&with_priors),
+        "--threads",
+        "1",
+    ]);
+    let pt = dir.join("priors_table.json");
+    run(&[
+        "make-sequence-table",
+        &s(&with_priors.join("sam1F.json")),
+        &s(&with_priors.join("sam1R.json")),
+        "-o",
+        &s(&pt),
+    ]);
+    let v = read(&pt);
+    assert_eq!(v["provenance"].as_array().unwrap().len(), 1);
+    let n: Vec<serde_json::Value> = ["sam1F", "sam1R"]
+        .iter()
+        .map(|name| read(&with_priors.join(format!("{name}.json")))["params"]["n_prior"].clone())
+        .collect();
+    assert_ne!(
+        n[0], n[1],
+        "fixture must give the samples different n_prior"
+    );
+    for k in 0..2 {
+        assert_eq!(
+            v["sample_provenance"][k],
+            json!([{"record": 0, "n_prior": n[k]}])
+        );
+    }
+}

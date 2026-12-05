@@ -148,10 +148,17 @@ pub(crate) fn run_merge_pairs(args: cli::MergePairsArgs) -> io::Result<()> {
     })?;
 
     #[derive(Serialize)]
-    struct MergePairsOutput {
+    struct MergePairsOutput<'a> {
+        params: &'a merge_pairs::MergeParams,
         samples: Vec<merge_pairs::SampleMergeResult>,
     }
-    let tagged = Tagged::new("merge-pairs", MergePairsOutput { samples: results });
+    let tagged = Tagged::new(
+        "merge-pairs",
+        MergePairsOutput {
+            params: &params,
+            samples: results,
+        },
+    );
     let json = if compact {
         serde_json::to_string(&tagged)
     } else {

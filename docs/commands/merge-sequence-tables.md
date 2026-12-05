@@ -64,6 +64,8 @@ The table carries a `sample_sources` field, parallel to `samples`: the input
 table(s) each sample came from. A sample summed under `--repeats sum` lists
 every table it came from. Merging an already merged table carries its sources
 forward, and `remove-bimera-denovo` and `collapse-no-mismatch` keep the field.
+The denoising [provenance](make-sequence-table.md#output) is merged the same
+way.
 
 ## Diagnostics
 
