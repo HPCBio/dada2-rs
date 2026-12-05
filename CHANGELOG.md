@@ -181,6 +181,12 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
+- `assign-species` applies R's `addSpecies` genus check in full (#391). It
+  kept a species when the matching references carried more than one genus
+  name, and its `matchGenera` read the split-genus forms the wrong way round
+  (`Escherichia` matched `Escherichia/Shigella`; R does not). Species the check
+  removes are counted by reason in a stderr warning. On the #186 data the
+  species calls now match R's on MiSeq and NovaSeq 16S.
 - `merge-pairs` takes the base at an accepted overlap mismatch from the read
   whose ASV has more `n0`, as R's `mergePairs` does; it always took the forward
   base (#274). Affects only `--max-mismatch` above 0: on NovaSeq 16S at 1,

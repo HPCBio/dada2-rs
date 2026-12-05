@@ -456,6 +456,8 @@ pub struct SpeciesHit {
     /// Species assignment; `None` if no hit, or if the number of distinct
     /// matching species exceeds `max_species`.
     pub species: Option<String>,
+    /// Whether any reference contains the query.
+    pub matched: bool,
 }
 
 fn rc_seq(seq: &[u8]) -> Vec<u8> {
@@ -633,6 +635,7 @@ pub fn assign_species(
             results.push(SpeciesHit {
                 genus: None,
                 species: None,
+                matched: false,
             });
             continue;
         }
@@ -660,7 +663,11 @@ pub fn assign_species(
         if species.is_some() {
             n_assigned += 1;
         }
-        results.push(SpeciesHit { genus, species });
+        results.push(SpeciesHit {
+            genus,
+            species,
+            matched: true,
+        });
     }
 
     if verbose {
