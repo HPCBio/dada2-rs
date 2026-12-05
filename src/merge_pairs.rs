@@ -44,6 +44,7 @@ use crate::derep::dereplicate_map;
 use crate::misc::WithPath;
 use crate::misc::{intstr, nt_decode};
 use crate::nwalign::{AlignBuffers, align_endsfree_with_buf};
+use crate::sequence_table::Provenance;
 
 // ---------------------------------------------------------------------------
 // Alignment scores
@@ -98,7 +99,9 @@ fn accepts(nmatch: u32, nmismatch: u32, nindel: u32, params: &MergeParams) -> bo
 // Parameters
 // ---------------------------------------------------------------------------
 
-/// Tuning parameters for paired-end merging.
+/// Tuning parameters for paired-end merging. Serializes to the output's
+/// `params`, the settings that shape the result (#297).
+#[derive(Serialize)]
 pub struct MergeParams {
     /// Minimum matching bases in the overlap (R `minOverlap`: `nmatch >= min_overlap`).
     pub min_overlap: u32,
@@ -118,12 +121,15 @@ pub struct MergeParams {
     /// When true, trim portions of fwd/rev that overhang past the other read.
     pub trim_overhang: bool,
     /// Unused: re-dereplication reads no quality scores (#380).
+    #[serde(skip)]
     pub phred_offset: u8,
     /// When true, verify that the fwd and rev dada JSONs carry the same
     /// `sample` field, that it equals the resolved sample name, and that both
     /// FASTQ filenames contain the sample name as a substring.
+    #[serde(skip)]
     pub check_sample_ids: bool,
     /// Print per-sample progress to stderr.
+    #[serde(skip)]
     pub verbose: bool,
 }
 
@@ -141,6 +147,11 @@ struct AsvJson {
 
 #[derive(Deserialize)]
 struct DadaJsonInput {
+    dada2_rs_command: String,
+    #[serde(default)]
+    dada2_rs_version: String,
+    #[serde(default)]
+    params: Option<serde_json::Value>,
     /// Sample identifier; absent in dada JSONs produced before --sample-name.
     sample: Option<String>,
     /// File name (no directory) `dada` read: a FASTQ or a derep JSON.
@@ -151,6 +162,18 @@ struct DadaJsonInput {
     /// unique-index → ASV-index mapping; absent in dada JSONs produced
     /// before the map became part of the default output.
     map: Option<Vec<Option<usize>>>,
+}
+
+impl DadaJsonInput {
+    fn provenance(&self) -> Provenance {
+        Provenance {
+            dada2_rs_command: self.dada2_rs_command.clone(),
+            dada2_rs_version: self.dada2_rs_version.clone(),
+            params: self.params.clone(),
+            fwd: None,
+            rev: None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +220,9 @@ pub struct SampleMergeResult {
     pub accepted_pairs: u64,
     /// Number of distinct merged sequences.
     pub num_merged: usize,
+    /// The dada runs behind the forward and reverse reads (#297).
+    pub fwd_dada: Provenance,
+    pub rev_dada: Provenance,
     /// Merged (and optionally rejected) pairs, sorted by abundance descending.
     pub merged: Vec<MergedPair>,
 }
@@ -720,6 +746,8 @@ pub fn merge_sample(
         total_pairs,
         accepted_pairs,
         num_merged,
+        fwd_dada: fwd_dada.provenance(),
+        rev_dada: rev_dada.provenance(),
         merged,
     })
 }

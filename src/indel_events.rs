@@ -516,15 +516,7 @@ fn opt<T: std::fmt::Display>(v: Option<T>) -> String {
 /// one entry per sample for `dada`, one per containing sample for `dada-pooled`.
 pub type Attribution<'a> = &'a dyn Fn(&UniqueEvents) -> Vec<(String, u32)>;
 
-/// Run identity written as `# key: value` lines above the column header.
-pub type Meta<'a> = &'a [(&'static str, String)];
-
-fn write_meta(w: &mut impl Write, meta: Meta) -> io::Result<()> {
-    for (k, v) in meta {
-        writeln!(w, "# {k}: {v}")?;
-    }
-    Ok(())
-}
+pub use crate::misc::TsvMeta as Meta;
 
 /// Write the events TSV for one or more reports; returns the row count.
 pub fn write_events_tsv(
@@ -533,7 +525,7 @@ pub fn write_events_tsv(
     parts: &[(&IndelReport, Attribution)],
 ) -> io::Result<usize> {
     let mut w = create(path)?;
-    write_meta(&mut w, meta)?;
+    crate::misc::write_tsv_meta(&mut w, meta)?;
     writeln!(
         w,
         "sample\tcluster\tcenter_len\tunique\treads\tcorrect\tp\tlambda\tcluster_reads\tnsubs\tn_internal\t\
@@ -583,7 +575,7 @@ pub fn write_opportunities_tsv(
     parts: &[(&str, &IndelReport)],
 ) -> io::Result<usize> {
     let mut w = create(path)?;
-    write_meta(&mut w, meta)?;
+    crate::misc::write_tsv_meta(&mut w, meta)?;
     writeln!(w, "sample\ttable\tkey\topportunities\tevents")?;
     let mut n = 0;
     for (sample, report) in parts {

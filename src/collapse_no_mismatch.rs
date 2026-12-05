@@ -384,6 +384,8 @@ fn dedup(table: SequenceTable) -> SequenceTable {
         counts,
         samples: table.samples,
         sample_sources: table.sample_sources,
+        provenance: table.provenance,
+        sample_provenance: table.sample_provenance,
     }
 }
 
@@ -497,6 +499,8 @@ pub fn collapse_no_mismatch(
             sequence_ids,
             counts,
             sample_sources: t.sample_sources,
+            provenance: t.provenance,
+            sample_provenance: t.sample_provenance,
         },
         records,
     )
@@ -583,6 +587,8 @@ mod tests {
             sequence_ids: seqs.iter().map(|s| HashAlgo::Md5.digest(s)).collect(),
             counts: counts.iter().map(|r| r.to_vec()).collect(),
             sample_sources: None,
+            provenance: None,
+            sample_provenance: None,
         }
     }
 

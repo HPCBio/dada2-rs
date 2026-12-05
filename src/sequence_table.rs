@@ -31,6 +31,14 @@ struct DadaAsv {
 
 #[derive(Deserialize)]
 struct DadaOutput {
+    dada2_rs_command: String,
+    #[serde(default)]
+    dada2_rs_version: String,
+    #[serde(default)]
+    params: Option<Value>,
+    /// `dada-pseudo`'s round-1 result (#297).
+    #[serde(default)]
+    round1: Option<Value>,
     sample: Option<String>,
     asvs: Vec<DadaAsv>,
 }
@@ -46,6 +54,11 @@ struct MergeEntry {
 struct SampleMergeResult {
     sample: String,
     merged: Vec<MergeEntry>,
+    /// The dada runs behind each read; absent before #297.
+    #[serde(default)]
+    fwd_dada: Option<Provenance>,
+    #[serde(default)]
+    rev_dada: Option<Provenance>,
 }
 
 // ---------------------------------------------------------------------------
@@ -54,6 +67,9 @@ struct SampleMergeResult {
 
 struct SampleCounts {
     name: String,
+    provenance: Provenance,
+    /// A `dada-pseudo` input's `round1`, kept on the sample's entry.
+    round1: Option<Value>,
     /// In input order, so first-seen column order is defined by the input
     /// rather than by `HashMap` iteration (#240).
     counts: Vec<(String, u64)>,
@@ -116,11 +132,26 @@ fn parse_file(path: &Path, sample_name: Option<&str>) -> io::Result<Vec<SampleCo
                 .or(out.sample)
                 .unwrap_or_else(|| file_stem(path));
             let counts = collapse_counts(out.asvs.into_iter().map(|a| (a.sequence, a.abundance)));
-            Ok(vec![SampleCounts { name, counts }])
+            Ok(vec![SampleCounts {
+                name,
+                provenance: Provenance {
+                    dada2_rs_command: out.dada2_rs_command,
+                    dada2_rs_version: out.dada2_rs_version,
+                    params: out.params,
+                    fwd: None,
+                    rev: None,
+                },
+                round1: out.round1,
+                counts,
+            }])
         }
         "merge-pairs" => {
             #[derive(Deserialize)]
             struct MergePairsFile {
+                #[serde(default)]
+                dada2_rs_version: String,
+                #[serde(default)]
+                params: Option<Value>,
                 samples: Vec<SampleMergeResult>,
             }
             let out: MergePairsFile = serde_json::from_value(value)
@@ -130,6 +161,14 @@ fn parse_file(path: &Path, sample_name: Option<&str>) -> io::Result<Vec<SampleCo
                 .into_iter()
                 .map(|r| SampleCounts {
                     name: r.sample,
+                    provenance: Provenance {
+                        dada2_rs_command: cmd.clone(),
+                        dada2_rs_version: out.dada2_rs_version.clone(),
+                        params: out.params.clone(),
+                        fwd: r.fwd_dada.map(Box::new),
+                        rev: r.rev_dada.map(Box::new),
+                    },
+                    round1: None,
                     counts: collapse_counts(
                         r.merged
                             .into_iter()
@@ -367,6 +406,86 @@ pub struct SequenceTable {
     /// `merge-sequence-tables` and carried by every later table step (#311).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_sources: Option<Vec<Vec<String>>>,
+    /// How the samples were produced, each distinct record once (#297).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Vec<Provenance>>,
+    /// Each sample's references into `provenance`, parallel to `samples`:
+    /// several when `merge-sequence-tables` summed it from more than one table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_provenance: Option<Vec<Vec<SampleProvenance>>>,
+}
+
+/// `params` fields that vary between the samples of one run. They are moved
+/// out of the shared record onto the sample, so a run keeps one record.
+const PER_SAMPLE_PARAMS: &[&str] = &["n_prior", "err_extended_nq"];
+
+/// One sample's reference into `provenance`: the record, plus the
+/// [`PER_SAMPLE_PARAMS`] taken out of it, under `fwd` / `rev` for paired reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampleProvenance {
+    pub record: usize,
+    #[serde(flatten)]
+    pub fields: serde_json::Map<String, Value>,
+}
+
+/// Move [`PER_SAMPLE_PARAMS`] out of `p` (and its `fwd` / `rev`) into the
+/// same shape for the sample's entry.
+fn lift_per_sample(p: &mut Provenance) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(Value::Object(params)) = &mut p.params {
+        for &k in PER_SAMPLE_PARAMS {
+            if let Some(v) = params.remove(k) {
+                out.insert(k.to_owned(), v);
+            }
+        }
+    }
+    for (side, inner) in [("fwd", &mut p.fwd), ("rev", &mut p.rev)] {
+        if let Some(inner) = inner {
+            let m = lift_per_sample(inner);
+            if !m.is_empty() {
+                out.insert(side.to_owned(), Value::Object(m));
+            }
+        }
+    }
+    out
+}
+
+/// The run that produced one table sample: a dada output's tags and `params`,
+/// or a `merge-pairs` record holding the dada runs behind each read (#297).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Provenance {
+    pub dada2_rs_command: String,
+    #[serde(default)]
+    pub dada2_rs_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fwd: Option<Box<Provenance>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<Box<Provenance>>,
+}
+
+/// Builds `provenance` and `sample_provenance`, storing each distinct record
+/// once: a run's samples mostly share one.
+#[derive(Default)]
+pub struct ProvenanceIndex {
+    records: Vec<Provenance>,
+    seen: HashMap<String, usize>,
+}
+
+impl ProvenanceIndex {
+    /// Index of `p`, adding it when new.
+    pub fn intern(&mut self, p: &Provenance) -> usize {
+        let key = serde_json::to_string(p).expect("provenance serializes");
+        *self.seen.entry(key).or_insert_with(|| {
+            self.records.push(p.clone());
+            self.records.len() - 1
+        })
+    }
+
+    pub fn into_records(self) -> Vec<Provenance> {
+        self.records
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -418,6 +537,20 @@ pub fn make_sequence_table(
 
     let (sequences, counts) = order_columns(sequences, counts, order_by);
 
+    let mut index = ProvenanceIndex::default();
+    let sample_provenance = all_samples
+        .iter_mut()
+        .map(|s| {
+            let mut fields = lift_per_sample(&mut s.provenance);
+            if let Some(r) = s.round1.take() {
+                fields.insert("round1".to_owned(), r);
+            }
+            vec![SampleProvenance {
+                record: index.intern(&s.provenance),
+                fields,
+            }]
+        })
+        .collect();
     let samples: Vec<String> = all_samples.into_iter().map(|s| s.name).collect();
     let sequence_ids: Vec<String> = sequences.iter().map(|s| hash_algo.digest(s)).collect();
 
@@ -427,5 +560,7 @@ pub fn make_sequence_table(
         sequence_ids,
         counts,
         sample_sources: None,
+        provenance: Some(index.into_records()),
+        sample_provenance: Some(sample_provenance),
     })
 }

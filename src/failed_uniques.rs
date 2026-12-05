@@ -8,7 +8,8 @@
 //! artifact: a tidy long-format TSV of the dropped uniques and the reads they
 //! cost, so users don't have to hand-join the dada `map` to the derep uniques.
 //!
-//! Format: a header line `sequence<TAB>sample<TAB>reads`, then one row per failed
+//! Format: `# key: value` lines naming the run (#297), a header line
+//! `sequence<TAB>sample<TAB>reads`, then one row per failed
 //! unique per sample it appears in. For per-sample modes (`dada`, `dada-pseudo`)
 //! each row's `reads` is the unique's in-sample abundance; for `dada-pooled` the
 //! "failed" decision is global (made once on the merged unique table) and a row
@@ -28,7 +29,7 @@ pub struct Row {
 /// parent directories as needed. Rows are sorted by sample, then descending
 /// reads, then sequence, so output is deterministic regardless of the order in
 /// which concurrently denoised samples contributed them.
-pub fn write_tsv(path: &Path, mut rows: Vec<Row>) -> io::Result<usize> {
+pub fn write_tsv(path: &Path, meta: crate::misc::TsvMeta, mut rows: Vec<Row>) -> io::Result<usize> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -41,6 +42,7 @@ pub fn write_tsv(path: &Path, mut rows: Vec<Row>) -> io::Result<usize> {
             .then(a.sequence.cmp(&b.sequence))
     });
     let mut w = io::BufWriter::new(std::fs::File::create(path)?);
+    crate::misc::write_tsv_meta(&mut w, meta)?;
     writeln!(w, "sequence\tsample\treads")?;
     for r in &rows {
         writeln!(w, "{}\t{}\t{}", r.sequence, r.sample, r.reads)?;

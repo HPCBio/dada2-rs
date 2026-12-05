@@ -119,9 +119,9 @@ fn dada_from_fastq_matches_dada_from_derep_json() {
     );
 }
 
-/// `--failed-uniques` (issue #60) must emit a header plus exactly one row per
-/// `map == null` unique (a unique that failed to denoise), with that unique's
-/// sequence and in-sample abundance. The single-sample dada `map` is the clean
+/// `--failed-uniques` (issue #60) must emit the run's `#` identity (#297), a
+/// header, then exactly one row per `map == null` unique (a unique that failed
+/// to denoise), with that unique's sequence and in-sample abundance. The single-sample dada `map` is the clean
 /// reference signal, so the TSV row count must equal the JSON null count and
 /// every TSV sequence must be a `map == null` input unique.
 #[test]
@@ -149,7 +149,10 @@ fn dada_failed_uniques_matches_map_nulls() {
     assert!(null_count > 0, "fixture should have some failed uniques");
 
     let tsv = std::fs::read_to_string(&fu_tsv).unwrap();
-    let mut lines = tsv.lines();
+    assert!(tsv.starts_with("# dada2_rs_command: dada\n"));
+    let md5 = v["params"]["err_md5"].as_str().unwrap();
+    assert!(tsv.contains(&format!("\n# err_md5: {md5}\n")), "{tsv}");
+    let mut lines = tsv.lines().skip_while(|l| l.starts_with('#'));
     assert_eq!(
         lines.next().unwrap(),
         "sequence\tsample\treads",
@@ -250,7 +253,7 @@ fn dada_indel_tables_leave_output_unchanged_and_match_trans() {
 
     let ev = std::fs::read_to_string(&events).unwrap();
     assert!(ev.starts_with("# dada2_rs_command: dada\n# dada2_rs_version: "));
-    assert!(ev.contains("\n# error_matrix: err_out\n"));
+    assert!(ev.contains("\n# error_matrix: err_out\n# errfun: loess\n# err_md5: "));
     assert!(tsv_body(&events).starts_with("sample\tcluster\tcenter_len\tunique\t"));
 }
 
@@ -822,4 +825,234 @@ fn compress_level_changes_bytes_not_content() {
     assert_ne!(fast, small, "levels 1 and 9 wrote identical gzip bytes");
     assert!(small.len() < fast.len(), "level 9 not smaller than level 1");
     assert_eq!(fast_json, small_json, "decompressed JSON differs by level");
+}
+
+/// Sequence tables carry how each sample was denoised (#297): the dada run's
+/// tags and `params`, nested under `merge-pairs` for paired reads, each
+/// distinct record once, through every later table step.
+#[test]
+fn sequence_tables_carry_denoising_provenance() {
+    let dir = scratch("seqtab_provenance");
+    let err = err_model();
+    let fq = |name: &str| fixture(&format!("{name}.fastq.gz"));
+    let read = |p: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+
+    let (fwd, rev) = (dir.join("F"), dir.join("R"));
+    for (pair, out) in [(["sam1F", "sam2F"], &fwd), (["sam1R", "sam2R"], &rev)] {
+        run(&[
+            "dada",
+            &s(&fq(pair[0])),
+            &s(&fq(pair[1])),
+            "--error-model",
+            &s(&err),
+            "--output-dir",
+            &s(out),
+            "--threads",
+            "1",
+        ]);
+    }
+    let dada_f = read(&fwd.join("sam1F.json"));
+    let dada_r = read(&rev.join("sam1R.json"));
+    // The shared record holds `params` minus the per-sample fields.
+    let shared = |v: &serde_json::Value| {
+        let mut p = v["params"].clone();
+        p.as_object_mut().unwrap().remove("n_prior");
+        p
+    };
+    use serde_json::json;
+
+    // Single-end: both samples share one record, the dada output's own.
+    let single = dir.join("single.json");
+    run(&[
+        "make-sequence-table",
+        &s(&fwd.join("sam1F.json")),
+        &s(&fwd.join("sam2F.json")),
+        "-o",
+        &s(&single),
+    ]);
+    let t = read(&single);
+    assert_eq!(t["provenance"].as_array().unwrap().len(), 1);
+    let one = json!({"record": 0, "n_prior": 0});
+    assert_eq!(t["sample_provenance"], json!([[one], [one]]));
+    let rec = &t["provenance"][0];
+    assert_eq!(rec["dada2_rs_command"], "dada");
+    assert_eq!(rec["dada2_rs_version"], dada_f["dada2_rs_version"]);
+    assert_eq!(rec["params"], shared(&dada_f));
+
+    // Paired: merge-pairs records both reads' runs, and the table nests them.
+    let merged = dir.join("merged.json");
+    run(&[
+        "merge-pairs",
+        "--fwd-dada",
+        &s(&fwd.join("sam1F.json")),
+        &s(&fwd.join("sam2F.json")),
+        "--rev-dada",
+        &s(&rev.join("sam1R.json")),
+        &s(&rev.join("sam2R.json")),
+        "--fwd-fastq",
+        &s(&fq("sam1F")),
+        &s(&fq("sam2F")),
+        "--rev-fastq",
+        &s(&fq("sam1R")),
+        &s(&fq("sam2R")),
+        "-o",
+        &s(&merged),
+    ]);
+    let m = read(&merged);
+    assert_eq!(m["samples"][0]["fwd_dada"]["params"], dada_f["params"]);
+    assert_eq!(m["samples"][0]["rev_dada"]["params"], dada_r["params"]);
+    let paired = dir.join("paired.json");
+    run(&["make-sequence-table", &s(&merged), "-o", &s(&paired)]);
+    let t = read(&paired);
+    let rec = &t["provenance"][0];
+    assert_eq!(rec["dada2_rs_command"], "merge-pairs");
+    assert_eq!(rec["params"], m["params"]);
+    assert_eq!(m["params"]["min_overlap"], 12);
+    assert!(m["params"].get("verbose").is_none());
+    assert_eq!(rec["fwd"]["params"], shared(&dada_f));
+    assert_eq!(rec["rev"]["params"], shared(&dada_r));
+    let pair = json!({"record": 0, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}});
+    assert_eq!(t["sample_provenance"], json!([[pair], [pair]]));
+
+    // Later steps keep it; a summed sample lists both tables' records.
+    let nochim = dir.join("nochim.json");
+    run(&["remove-bimera-denovo", &s(&paired), "-o", &s(&nochim)]);
+    let collapsed = dir.join("collapsed.json");
+    run(&["collapse-no-mismatch", &s(&nochim), "-o", &s(&collapsed)]);
+    for p in [&nochim, &collapsed] {
+        let v = read(p);
+        assert_eq!(v["provenance"], t["provenance"], "{}", p.display());
+        assert_eq!(v["sample_provenance"], t["sample_provenance"]);
+    }
+    let both = dir.join("both.json");
+    run(&[
+        "merge-sequence-tables",
+        &s(&single),
+        &s(&collapsed),
+        "--repeats",
+        "sum",
+        "-o",
+        &s(&both),
+    ]);
+    let v = read(&both);
+    let names: Vec<&str> = v["provenance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["dada2_rs_command"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["dada", "merge-pairs"]);
+    let pair1 = json!({"record": 1, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}});
+    assert_eq!(v["sample_provenance"], json!([[one, pair1], [one, pair1]]));
+
+    // Priors: n_prior differs by sample, yet the run keeps one record. sam1F's
+    // ASVs as priors match its own uniques and none of the reverse reads'.
+    let priors = dir.join("priors.fasta");
+    let fasta: String = dada_f["asvs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, a)| format!(">p{i}\n{}\n", a["sequence"].as_str().unwrap()))
+        .collect();
+    std::fs::write(&priors, fasta).unwrap();
+    let with_priors = dir.join("priors");
+    run(&[
+        "dada",
+        &s(&fq("sam1F")),
+        &s(&fq("sam1R")),
+        "--error-model",
+        &s(&err),
+        "--prior",
+        &s(&priors),
+        "--output-dir",
+        &s(&with_priors),
+        "--threads",
+        "1",
+    ]);
+    let pt = dir.join("priors_table.json");
+    run(&[
+        "make-sequence-table",
+        &s(&with_priors.join("sam1F.json")),
+        &s(&with_priors.join("sam1R.json")),
+        "-o",
+        &s(&pt),
+    ]);
+    let v = read(&pt);
+    assert_eq!(v["provenance"].as_array().unwrap().len(), 1);
+    let n: Vec<serde_json::Value> = ["sam1F", "sam1R"]
+        .iter()
+        .map(|name| read(&with_priors.join(format!("{name}.json")))["params"]["n_prior"].clone())
+        .collect();
+    assert_ne!(
+        n[0], n[1],
+        "fixture must give the samples different n_prior"
+    );
+    for k in 0..2 {
+        assert_eq!(
+            v["sample_provenance"][k],
+            json!([{"record": 0, "n_prior": n[k]}])
+        );
+    }
+}
+
+/// `kdist-calibrate --from-dada` finds the derep a dada output recorded, even
+/// under a name the sample-name scan cannot match, and refuses one whose
+/// uniques differ from what dada denoised even at the same count (#297).
+#[test]
+fn kdist_from_dada_uses_recorded_derep_and_checks_it() {
+    let dir = scratch("kdist_recorded_derep");
+    let err = err_model();
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let (good, bad) = (dir.join("good"), dir.join("bad"));
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::create_dir_all(&bad).unwrap();
+
+    // The scan looks for `sam1F.*`; this name only the recorded file can find.
+    let derep = good.join("renamed.json");
+    run(&["derep", &s(&fixture("sam1F.fastq.gz")), "-o", &s(&derep)]);
+    let dada = dir.join("sam1F.json");
+    run(&[
+        "dada",
+        &s(&derep),
+        "--error-model",
+        &s(&err),
+        "-o",
+        &s(&dada),
+    ]);
+    let calibrate = |derep_dir: &Path| {
+        std::process::Command::new(common::BIN)
+            .args([
+                "kdist-calibrate",
+                "--from-dada",
+                &s(&dada),
+                "--derep-dir",
+                &s(derep_dir),
+                "-o",
+                &s(&dir.join("kdist.tsv")),
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = calibrate(&good);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Same file name and unique count, one base changed in the last unique.
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&derep).unwrap()).unwrap();
+    let last = v["uniques"].as_array_mut().unwrap().last_mut().unwrap();
+    let seq = last["sequence"].as_str().unwrap();
+    let flipped = if seq.starts_with('A') { "C" } else { "A" };
+    last["sequence"] = serde_json::json!(format!("{flipped}{}", &seq[1..]));
+    std::fs::write(bad.join("renamed.json"), serde_json::to_vec(&v).unwrap()).unwrap();
+    let out = calibrate(&bad);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("does not hold the uniques"), "{stderr}");
 }

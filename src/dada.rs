@@ -409,6 +409,9 @@ pub struct DadaResult {
     /// Indel events and rate tables. `Some` only when
     /// `DadaParams::indel_events` was true.
     pub indels: Option<crate::indel_events::IndelReport>,
+    /// Quality columns the error matrix was widened to when the inputs ran past
+    /// it ([`extend_err_for_quals`]); `None` when the model covered the data.
+    pub err_extended_ncol: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -555,6 +558,7 @@ pub fn dada_uniques_cached(
     } else {
         None
     };
+    let err_extended_ncol = extended_err.as_ref().map(|&(_, ncol)| ncol);
     // Owned params only when the matrix had to grow, so the common path keeps
     // borrowing the caller's and copies nothing. Without a model there is no
     // matrix: `err_ncol` only sizes the transition counts, so it covers the
@@ -819,6 +823,7 @@ pub fn dada_uniques_cached(
         omega_p: params.omega_p,
         metrics: b.metrics.take(),
         indels,
+        err_extended_ncol,
     };
 
     // Reclaim Raws for the caller to pass back on the next iteration.

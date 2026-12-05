@@ -164,6 +164,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
                 &sample,
                 &file_basename(path),
                 identity.source_fastq,
+                None,
                 &raw_inputs,
                 &resolved.params,
                 &resolved.run,
@@ -181,7 +182,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
             IndelRequest {
                 events: indel_events.as_deref(),
                 opportunities: indel_opportunities.as_deref(),
-                meta: &indel_meta("dada", error_model.as_deref(), use_err_in),
+                meta: &side_meta("dada", error_model.as_deref(), use_err_in, &resolved.run),
             },
             metrics_json.as_deref(),
             t_start,
@@ -245,6 +246,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         &sample,
         &file_basename(input),
         identity.source_fastq,
+        None,
         &raw_inputs,
         &resolved.params,
         &resolved.run,
@@ -256,14 +258,15 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         trace.as_ref(),
     )?;
 
+    let meta = side_meta("dada", error_model.as_deref(), use_err_in, &resolved.run);
     if let Some(ref fu_path) = failed_uniques_path {
-        write_failed_uniques("dada", fu_path, failed, verbose)?;
+        write_failed_uniques("dada", fu_path, &meta, failed, verbose)?;
     }
     if let Some(report) = indels {
         let req = IndelRequest {
             events: indel_events.as_deref(),
             opportunities: indel_opportunities.as_deref(),
-            meta: &indel_meta("dada", error_model.as_deref(), use_err_in),
+            meta: &meta,
         };
         write_indel_tables("dada", req, vec![(sample.clone(), report)], verbose)?;
     }
@@ -492,6 +495,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let t_dada = t_dada.elapsed();
     let pooled_metrics = result.metrics.take();
+    run_params.err_extended_nq = result.err_extended_ncol;
     let rss_after_dada = misc::peak_rss_kb();
     if verbose {
         eprintln!(
@@ -531,12 +535,17 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
         )?;
     }
 
+    let meta = side_meta(
+        "dada-pooled",
+        error_model.as_deref(),
+        use_err_in,
+        &run_params,
+    );
     // ---- Indel tables (issue #291; diagnostics, do not affect ASVs) ----
     // Events are attributed to every sample a merged unique occurs in, as
     // --failed-uniques does; the rate tables are pool-level, the weights dada
     // used.
     if let Some(report) = result.indels.take() {
-        let meta = indel_meta("dada-pooled", error_model.as_deref(), use_err_in);
         if let Some(ref path) = indel_events {
             let wanted: std::collections::HashSet<u32> =
                 report.uniques.iter().map(|u| u.unique).collect();
@@ -582,6 +591,21 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     // merged unique appears in, carrying that sample's read count.
     let collect_failed = failed_uniques_path.is_some();
     let mut failed_rows: Vec<failed_uniques::Row> = Vec::new();
+    // Each sample's own uniques, in its derep order, as `map` indexes them.
+    let uniques_md5: Vec<String> = pool.install(|| {
+        use rayon::prelude::*;
+        (0..sample_names.len())
+            .into_par_iter()
+            .map(|s| {
+                derep::uniques_md5(
+                    local_to_merged[s]
+                        .iter()
+                        .zip(&sample_unique_counts[s])
+                        .map(|(&mu, &n)| (raw_inputs[mu].seq.as_str(), u64::from(n))),
+                )
+            })
+            .collect()
+    });
 
     for (s, sample_name) in sample_names.iter().enumerate() {
         // Sum per-cluster reads for this sample by walking its local uniques.
@@ -624,8 +648,10 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
             sample: sample_name.clone(),
             input_file: file_basename(&input[s]),
             source_fastq: identities[s].source_fastq.take(),
+            uniques_md5: uniques_md5[s].clone(),
             num_asvs: n_asvs,
             total_reads,
+            round1: None,
             asvs,
             stats: DadaStats {
                 nalign: result.nalign,
@@ -732,7 +758,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     }
 
     if let Some(ref fu_path) = failed_uniques_path {
-        write_failed_uniques("dada-pooled", fu_path, failed_rows, verbose)?;
+        write_failed_uniques("dada-pooled", fu_path, &meta, failed_rows, verbose)?;
     }
     let t_output = t_output.elapsed();
     if let (Some(mpath), Some(m)) = (metrics_json.as_ref(), pooled_metrics) {
@@ -1006,6 +1032,8 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
         sequences,
         counts,
         sample_sources: None,
+        provenance: None,
+        sample_provenance: None,
     };
 
     // ---- Select round-2 priors via R's PSEUDO rule ----
@@ -1098,6 +1126,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
                 err_params.errfun,
             );
         }
+        resolved.run.err_refit_md5 = Some(err_matrix_md5(&new_err));
         resolved.params.err_mat = new_err;
         resolved.run.reestimated_err_between_rounds = true;
     }
@@ -1147,6 +1176,10 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
             sample_name,
             &file_basename(&input[s]),
             source_fastqs[s].clone(),
+            Some(Round1Summary {
+                num_asvs: round1_asvs[s].len(),
+                total_reads: round1_asvs[s].iter().map(|(_, n)| n).sum(),
+            }),
             raws,
             &resolved.params,
             &resolved.run,
@@ -1165,7 +1198,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
             events: indel_events.as_deref(),
             opportunities: indel_opportunities.as_deref(),
             meta: &[
-                indel_meta("dada-pseudo", Some(&error_model), use_err_in),
+                side_meta("dada-pseudo", Some(&error_model), use_err_in, &resolved.run),
                 vec![
                     ("round", "2".to_string()),
                     (
@@ -1265,6 +1298,23 @@ struct DadaRunParams {
     /// must say so, since the `--error-model` path alone no longer describes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reestimated_err_between_rounds: bool,
+    /// Error-model identity (#297): its file name, the errfun that fitted it,
+    /// and the MD5 of the matrix denoising used ([`err_matrix_md5`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errfun: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_err_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_md5: Option<String>,
+    /// MD5 of the round-2 matrix when `reestimated_err_between_rounds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_refit_md5: Option<String>,
+    /// Quality columns this sample's matrix was widened to, repeating the last
+    /// one, when its data ran past the model; with `err_md5` it pins the matrix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    err_extended_nq: Option<usize>,
     /// How `dada-pooled` ordered tied uniques (#260); pooled runs only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pool_tiebreak: Option<derep::PoolTiebreak>,
@@ -1415,6 +1465,7 @@ fn resolve_dada_params(
     resolve_dada_params_with(
         Some(LoadedModel {
             path: error_model,
+            use_err_in,
             err_mat,
             nq,
             params: em.params,
@@ -1432,9 +1483,22 @@ fn resolve_dada_params(
     )
 }
 
+/// MD5 of an error matrix as denoising reads it: the 16 × nq rates row-major,
+/// each as little-endian f64 bytes. Independent of the JSON's formatting and
+/// tags, so two files holding the same model hash alike.
+fn err_matrix_md5(err_mat: &[f64]) -> String {
+    use md5::{Digest as _, Md5};
+    let mut h = Md5::new();
+    for v in err_mat {
+        h.update(v.to_le_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
 /// An error model read by [`resolve_dada_params`].
 struct LoadedModel<'a> {
     path: &'a Path,
+    use_err_in: bool,
     /// The matrix chosen by `--use-err-in`, flattened 16 × `nq`.
     err_mat: Vec<f64>,
     nq: usize,
@@ -1488,10 +1552,11 @@ fn resolve_dada_params_with(
         batch_align,
     } = experimental;
     let unoise = partition.birth_rule == Some(dada::BirthRule::Unoise);
-    let (err_mat, nq, model_path, em_params) = match model {
-        Some(m) => (m.err_mat, m.nq, Some(m.path), m.params),
-        None => (Vec::new(), 0, None, None),
+    let (err_mat, nq, model_path, em_params, use_err_in) = match model {
+        Some(m) => (m.err_mat, m.nq, Some(m.path), m.params, m.use_err_in),
+        None => (Vec::new(), 0, None, None, false),
     };
+    let err_md5 = model_path.map(|_| err_matrix_md5(&err_mat));
     let p = em_params.as_ref();
     macro_rules! resolve {
         ($cli:expr, $em_field:ident, $default:expr) => {{
@@ -1737,6 +1802,15 @@ fn resolve_dada_params_with(
         n_prior: 0,
         // Set only by dada-pseudo, after round 1, if the re-fit actually ran.
         reestimated_err_between_rounds: false,
+        error_model: model_path.map(file_basename),
+        errfun: em_params
+            .as_ref()
+            .map(|p| p.errfun.clone())
+            .filter(|f| !f.is_empty()),
+        use_err_in,
+        err_md5,
+        err_refit_md5: None,
+        err_extended_nq: None,
         pool_tiebreak: None,
         indel_lambda: None,
         partition: None,
@@ -2014,6 +2088,13 @@ fn mark_priors(
     n
 }
 
+/// A `dada-pseudo` sample's round-1 result, counted as round 2's is.
+#[derive(Serialize, Clone, Copy)]
+struct Round1Summary {
+    num_asvs: usize,
+    total_reads: u32,
+}
+
 /// One sample's output JSON from `dada`, `dada-pooled` or `dada-pseudo`.
 #[derive(Serialize)]
 struct DadaOutput {
@@ -2023,8 +2104,13 @@ struct DadaOutput {
     /// The FASTQ behind `input_file`: itself, or the one a derep JSON records.
     #[serde(skip_serializing_if = "Option::is_none")]
     source_fastq: Option<String>,
+    /// [`derep::uniques_md5`] of the uniques `map` indexes (#297).
+    uniques_md5: String,
     num_asvs: usize,
     total_reads: u32,
+    /// `dada-pseudo` only: round 1's `num_asvs` and `total_reads`, before priors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    round1: Option<Round1Summary>,
     asvs: Vec<AsvEntry>,
     stats: DadaStats,
     params: DadaRunParams,
@@ -2277,7 +2363,7 @@ impl<'a> SampleSink<'a> {
     ) -> io::Result<()> {
         if let Some(path) = failed_uniques {
             let rows = self.failed.into_inner().unwrap();
-            write_failed_uniques(self.tag, path, rows, self.verbose)?;
+            write_failed_uniques(self.tag, path, indels.meta, rows, self.verbose)?;
         }
         let reports = self.indels.into_inner().unwrap();
         if !reports.is_empty() {
@@ -2298,10 +2384,11 @@ impl<'a> SampleSink<'a> {
 fn write_failed_uniques(
     tag: &str,
     path: &Path,
+    meta: misc::TsvMeta,
     rows: Vec<failed_uniques::Row>,
     verbose: bool,
 ) -> io::Result<()> {
-    let n = failed_uniques::write_tsv(path, rows)?;
+    let n = failed_uniques::write_tsv(path, meta, rows)?;
     if verbose {
         eprintln!(
             "[{tag}] wrote {n} failed-unique row(s) to {}",
@@ -2349,7 +2436,7 @@ fn mark_round2_priors(
 }
 
 /// Where to write the `--indel-events` / `--indel-opportunities` TSVs (#291),
-/// and the run identity for their `#` header.
+/// and the run identity for the `#` header of every side TSV.
 #[derive(Clone, Copy)]
 struct IndelRequest<'a> {
     events: Option<&'a Path>,
@@ -2357,14 +2444,15 @@ struct IndelRequest<'a> {
     meta: indel_events::Meta<'a>,
 }
 
-/// The `#` header of the indel TSVs. The error model is named by path until
-/// it carries an identity of its own (#297).
-fn indel_meta(
+/// The `#` header of the side TSVs (`--failed-uniques`, the indel tables):
+/// the run's tags and error-model identity, as in the dada output's `params`.
+fn side_meta(
     tag: &str,
     error_model: Option<&Path>,
     use_err_in: bool,
+    run: &DadaRunParams,
 ) -> Vec<(&'static str, String)> {
-    vec![
+    let mut meta = vec![
         ("dada2_rs_command", tag.to_string()),
         ("dada2_rs_version", misc::DADA2_RS_VERSION.to_string()),
         (
@@ -2380,7 +2468,17 @@ fn indel_meta(
             }
             .to_string(),
         ),
-    ]
+    ];
+    for (k, v) in [
+        ("errfun", &run.errfun),
+        ("err_md5", &run.err_md5),
+        ("err_refit_md5", &run.err_refit_md5),
+    ] {
+        if let Some(v) = v {
+            meta.push((k, v.clone()));
+        }
+    }
+    meta
 }
 
 /// Write the indel tables of per-sample runs, sorted by sample so concurrent
@@ -2561,6 +2659,7 @@ fn denoise_and_serialize(
     sample: &str,
     input_file: &str,
     source_fastq: Option<String>,
+    round1: Option<Round1Summary>,
     raw_inputs: &[dada::RawInput],
     params: &dada::DadaParams,
     run_params: &DadaRunParams,
@@ -2618,6 +2717,7 @@ fn denoise_and_serialize(
 
     let mut run_params = run_params.clone();
     run_params.n_prior = raw_inputs.iter().filter(|r| r.prior).count();
+    run_params.err_extended_nq = result.err_extended_ncol;
 
     let failed = if collect_failed {
         result
@@ -2639,8 +2739,14 @@ fn denoise_and_serialize(
         sample: sample.to_string(),
         input_file: input_file.to_string(),
         source_fastq,
+        uniques_md5: derep::uniques_md5(
+            raw_inputs
+                .iter()
+                .map(|r| (r.seq.as_str(), u64::from(r.abundance))),
+        ),
         num_asvs: asvs.len(),
         total_reads,
+        round1,
         asvs,
         stats: DadaStats {
             nalign: result.nalign,

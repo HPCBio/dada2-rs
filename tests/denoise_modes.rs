@@ -111,6 +111,71 @@ fn dada_pseudo_matches_manual_recipe() {
     }
 }
 
+/// `dada-pseudo` records each sample's round-1 result as plain `dada` reports
+/// it, beside round 2's (#297). `--pseudo-prevalence 1` makes sam2F's extra
+/// ASV a prior for sam1F, so the two rounds differ there.
+#[test]
+fn dada_pseudo_records_round1() {
+    let dir = scratch("pseudo_round1");
+    let err = err_model();
+    let (s1, s2) = (fixture("sam1F.fastq.gz"), fixture("sam2F.fastq.gz"));
+    let read = |p: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let pseudo = dir.join("pseudo");
+    run(&[
+        "dada-pseudo",
+        s1.to_str().unwrap(),
+        s2.to_str().unwrap(),
+        "--error-model",
+        err.to_str().unwrap(),
+        "--pseudo-prevalence",
+        "1",
+        "--threads",
+        "1",
+        "--output-dir",
+        pseudo.to_str().unwrap(),
+    ]);
+    let plain = dir.join("plain");
+    run(&[
+        "dada",
+        s1.to_str().unwrap(),
+        s2.to_str().unwrap(),
+        "--error-model",
+        err.to_str().unwrap(),
+        "--threads",
+        "1",
+        "--output-dir",
+        plain.to_str().unwrap(),
+    ]);
+    let p1 = read(&pseudo.join("sam1F.json"));
+    assert_ne!(
+        p1["round1"]["total_reads"], p1["total_reads"],
+        "rounds must differ"
+    );
+    for sample in ["sam1F.json", "sam2F.json"] {
+        let (p, d) = (read(&pseudo.join(sample)), read(&plain.join(sample)));
+        let want = serde_json::json!({"num_asvs": d["num_asvs"], "total_reads": d["total_reads"]});
+        assert_eq!(p["round1"], want, "{sample}");
+        assert!(d.get("round1").is_none(), "plain dada must not emit round1");
+    }
+
+    // make-sequence-table keeps it on each sample's provenance entry.
+    let table = dir.join("table.json");
+    run(&[
+        "make-sequence-table",
+        pseudo.join("sam1F.json").to_str().unwrap(),
+        pseudo.join("sam2F.json").to_str().unwrap(),
+        "-o",
+        table.to_str().unwrap(),
+    ]);
+    let t = read(&table);
+    for (k, sample) in ["sam1F.json", "sam2F.json"].iter().enumerate() {
+        let want = read(&pseudo.join(sample))["round1"].clone();
+        assert_eq!(t["sample_provenance"][k][0]["round1"], want, "{sample}");
+    }
+}
+
 /// `--reestimate-err-between-rounds` must be strictly opt-in: with the flag off,
 /// output is unchanged, and with it on the run records that its round 2 did not
 /// use the supplied error model.
@@ -176,6 +241,112 @@ fn dada_pseudo_reestimate_err_is_opt_in_and_recorded() {
             serde_json::json!(true),
             "{sample}: re-estimated run must record it in params",
         );
+        // Both runs name the supplied model; only the re-fit adds the hash of
+        // the matrix round 2 used, and it differs from the supplied one.
+        assert_eq!(params(&off_json)["err_md5"], params(&on_json)["err_md5"]);
+        assert!(params(&off_json).get("err_refit_md5").is_none());
+        let refit = params(&on_json)["err_refit_md5"].clone();
+        assert!(
+            refit.is_string(),
+            "{sample}: re-fit must record err_refit_md5"
+        );
+        assert_ne!(refit, params(&on_json)["err_md5"]);
+    }
+}
+
+/// MD5 of a 16 × nq matrix as `params.err_md5` defines it (#297).
+fn matrix_md5(rows: &serde_json::Value) -> String {
+    use md5::{Digest as _, Md5};
+    let mut h = Md5::new();
+    for row in rows.as_array().unwrap() {
+        for v in row.as_array().unwrap() {
+            h.update(v.as_f64().unwrap().to_le_bytes());
+        }
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// Every dada output names the error model it used (#297): file, errfun and a
+/// hash of the chosen matrix, plus the widened nq when the model was extended
+/// to cover the data.
+#[test]
+fn dada_params_record_error_model_identity() {
+    let dir = scratch("err_identity");
+    let err = err_model();
+    let s1 = fixture("sam1F.fastq.gz");
+    let s2 = fixture("sam2F.fastq.gz");
+    let model: serde_json::Value = serde_json::from_slice(&std::fs::read(&err).unwrap()).unwrap();
+    let nq = model["nq"].as_u64().unwrap() as usize;
+
+    // A copy cut to Q0-Q19, which the fixtures' qualities run past.
+    let cut = 20;
+    let mut short = model.clone();
+    for key in ["err_in", "err_out"] {
+        for row in short[key].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().truncate(cut);
+        }
+    }
+    short["nq"] = serde_json::json!(cut);
+    let short_path = dir.join("short_errs.json");
+    std::fs::write(&short_path, serde_json::to_vec(&short).unwrap()).unwrap();
+
+    let params = |path: std::path::PathBuf| -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["params"].clone()
+    };
+    let dada = |out: &Path, model: &Path, extra: &[&str]| {
+        let mut args = vec![
+            "dada",
+            s1.to_str().unwrap(),
+            "--error-model",
+            model.to_str().unwrap(),
+            "--threads",
+            "1",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        run(&args);
+    };
+
+    let plain = dir.join("plain.json");
+    dada(&plain, &err, &[]);
+    let p = params(plain.clone());
+    assert_eq!(p["error_model"], "errs.json");
+    assert_eq!(p["errfun"], model["params"]["errfun"]);
+    assert_eq!(p["err_md5"], matrix_md5(&model["err_out"]).as_str());
+    assert!(p.get("use_err_in").is_none());
+    assert!(p.get("err_extended_nq").is_none());
+
+    let err_in = dir.join("err_in.json");
+    dada(&err_in, &err, &["--use-err-in"]);
+    let p = params(err_in.clone());
+    assert_eq!(p["use_err_in"], true);
+    assert_eq!(p["err_md5"], matrix_md5(&model["err_in"]).as_str());
+
+    let extended = dir.join("extended.json");
+    dada(&extended, &short_path, &[]);
+    let p = params(extended.clone());
+    assert_eq!(p["err_md5"], matrix_md5(&short["err_out"]).as_str());
+    let widened = p["err_extended_nq"].as_u64().expect("extension recorded") as usize;
+    assert!(widened > cut && widened <= nq + 1, "widened nq {widened}");
+
+    let pooled = dir.join("pooled");
+    run(&[
+        "dada-pooled",
+        s1.to_str().unwrap(),
+        s2.to_str().unwrap(),
+        "--error-model",
+        short_path.to_str().unwrap(),
+        "--threads",
+        "1",
+        "--output-dir",
+        pooled.to_str().unwrap(),
+    ]);
+    for sample in ["sam1F.json", "sam2F.json"] {
+        let p = params(pooled.join(sample));
+        assert_eq!(p["err_md5"], matrix_md5(&short["err_out"]).as_str());
+        assert!(p["err_extended_nq"].as_u64().unwrap() as usize > cut);
     }
 }
 

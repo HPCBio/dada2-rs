@@ -34,7 +34,9 @@ There is no `--prior`: pseudo-pooling derives its own prior set from round 1.
 [`dada`](dada.md#error-model).
 
 **`--reestimate-err-between-rounds`** — re-fit the error model from round 1 and
-use it for round 2, instead of using the supplied model for both rounds.
+use it for round 2, instead of using the supplied model for both rounds. The
+output records the re-fitted matrix's hash as `params.err_refit_md5`
+([error-model identity](dada.md#output)).
 
 This exists because R implements pseudo-pooling as two turns of the
 self-consistency loop rather than two `dada()` calls, and re-fits
@@ -86,6 +88,11 @@ so the cache is pure overhead except in narrow cases.
 **`--output-dir` / `-o`** (required), **`--compact`**, **`--gzip`** — as in
 [`dada-pooled`](dada-pooled.md#output). ASV records carry
 [lineage fields](dada.md#output), with cluster ids per sample.
+
+The output is round 2's. Each sample also records round 1, before priors, as
+`round1: {num_asvs, total_reads}`, counted the same way as the top-level
+`num_asvs` and `total_reads`. The difference is what the priors changed for
+that sample ([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
 
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).

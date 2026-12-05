@@ -206,6 +206,32 @@ alignment of each correct member to its centre. Under `dada-pooled` it is the
 pooled cluster's value in every sample, as R reports it. `merge-pairs` uses it
 to choose the base at an overlap mismatch.
 
+**`uniques_md5`** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)) —
+a fingerprint of the uniques `map` indexes, in that order: MD5 over
+`SEQUENCE<TAB>count<NL>` per unique, the sequence uppercased. The same uniques
+give the same value whether `dada` read a FASTQ or its derep JSON, and under
+every mode. `kdist-calibrate --from-dada` checks the derep it pairs with an
+output against it.
+
+**Error-model identity** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
+`params` names the model each sample was denoised with, under all three modes:
+
+| field | meaning |
+| --- | --- |
+| `error_model` | the model's file name |
+| `errfun` | the errfun that fitted it, from the model's own `params` |
+| `use_err_in` | `true` when `--use-err-in` chose `err_in`; omitted otherwise |
+| `err_md5` | MD5 of the chosen matrix |
+| `err_refit_md5` | `dada-pseudo --reestimate-err-between-rounds` only: MD5 of the re-fitted matrix round 2 used |
+| `err_extended_nq` | the quality columns the matrix was widened to, repeating its last column, when this sample's qualities ran past it; omitted otherwise |
+
+The hash is over the 16 × `nq` rates, row-major, each as 8 little-endian
+float64 bytes, so it ignores JSON formatting and the version tag. Two models
+with equal `err_md5` are the same matrix. In Python:
+`hashlib.md5(numpy.asarray(m["err_out"], "<f8").tobytes()).hexdigest()`.
+Under `dada-pooled`, `err_extended_nq` is the pool's and so is the same in every
+sample.
+
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 
@@ -254,9 +280,9 @@ See [Run metrics](metrics-json.md) for the schema and the two levels.
 
 **`--failed-uniques`** — write a TSV of uniques that failed to denoise (final
 p-value < `omega_c`, `map == null`; with `--birth-rule unoise`, the unassigned
-uniques). Tidy long format with a header —
-`sequence<TAB>sample<TAB>reads` — one row per failed unique per sample it
-appears in. This answers "what failed to denoise, and how many reads did it
+uniques). Tidy long format: the run's `#` header (described below), a
+header row `sequence<TAB>sample<TAB>reads`, then one row per failed unique per
+sample it appears in. This answers "what failed to denoise, and how many reads did it
 cost?" without hand-joining `map` back to the derep uniques.
 
 **`--indel-events`**, **`--indel-opportunities`** (experimental) — tabulate
@@ -293,12 +319,13 @@ denoising output.
 Qualities are the unique's per-position mean, as in `trans`. With several
 inputs, each file holds every sample's rows, sorted by sample.
 
-Both files open with `# key: value` lines naming the run: `dada2_rs_command`,
-`dada2_rs_version`, `error_model` (the path given), `error_matrix` (`err_out`,
-or `err_in` under `--use-err-in`), and for `dada-pseudo` also `round` and
+These files and `--failed-uniques` open with `# key: value` lines naming the
+run: `dada2_rs_command`, `dada2_rs_version`, `error_model` (the path given),
+`error_matrix` (`err_out`, or `err_in` under `--use-err-in`), and the
+[error-model identity](#output) `errfun`, `err_md5` and, after a re-fit,
+`err_refit_md5`. `dada-pseudo` adds `round` and
 `reestimated_err_between_rounds`. Read them with `comment = "#"` (pandas) or
-`comment.char = "#"` (R). Fuller provenance is tracked in
-[#297](https://github.com/HPCBio/dada2-rs/issues/297).
+`comment.char = "#"` (R).
 
 ## Experimental
 
