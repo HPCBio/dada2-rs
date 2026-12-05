@@ -42,10 +42,15 @@ dada2-rs kdist-calibrate run_pooled.json.gz --k 5 --from-dada-pooled --threads 2
 `--from-dada[-pooled]`.
 
 **`--derep-dir`** — with `--from-dada`: the directory holding the derep JSONs
-that fed `dada`. Matched to each output by sample name: an exact
-`{sample}.json[.gz]` first, else a `{sample}.*.json[.gz]` file (e.g. a
-pipeline-renamed `{sample}.derep.R1.json.gz`). Ambiguous prefixes are resolved
-by the derep JSON's own `sample` field.
+that fed `dada`. Each output's recorded `input_file` is used when that derep is
+in the directory. Otherwise, as for output from FASTQ input or a renamed derep,
+it is matched by sample name: an exact `{sample}.json[.gz]` first, else a
+`{sample}.*.json[.gz]` file (e.g. a pipeline-renamed
+`{sample}.derep.R1.json.gz`). Ambiguous prefixes are resolved by the derep
+JSON's own `sample` field. The derep found must hold the uniques `dada`
+denoised: a different `uniques_md5` ([`dada` output](dada.md#output)) is an
+error, which catches a regenerated derep of the same size
+([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
 
 ## Pooling regime
 

@@ -591,6 +591,21 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     // merged unique appears in, carrying that sample's read count.
     let collect_failed = failed_uniques_path.is_some();
     let mut failed_rows: Vec<failed_uniques::Row> = Vec::new();
+    // Each sample's own uniques, in its derep order, as `map` indexes them.
+    let uniques_md5: Vec<String> = pool.install(|| {
+        use rayon::prelude::*;
+        (0..sample_names.len())
+            .into_par_iter()
+            .map(|s| {
+                derep::uniques_md5(
+                    local_to_merged[s]
+                        .iter()
+                        .zip(&sample_unique_counts[s])
+                        .map(|(&mu, &n)| (raw_inputs[mu].seq.as_str(), u64::from(n))),
+                )
+            })
+            .collect()
+    });
 
     for (s, sample_name) in sample_names.iter().enumerate() {
         // Sum per-cluster reads for this sample by walking its local uniques.
@@ -633,6 +648,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
             sample: sample_name.clone(),
             input_file: file_basename(&input[s]),
             source_fastq: identities[s].source_fastq.take(),
+            uniques_md5: uniques_md5[s].clone(),
             num_asvs: n_asvs,
             total_reads,
             round1: None,
@@ -2088,6 +2104,8 @@ struct DadaOutput {
     /// The FASTQ behind `input_file`: itself, or the one a derep JSON records.
     #[serde(skip_serializing_if = "Option::is_none")]
     source_fastq: Option<String>,
+    /// [`derep::uniques_md5`] of the uniques `map` indexes (#297).
+    uniques_md5: String,
     num_asvs: usize,
     total_reads: u32,
     /// `dada-pseudo` only: round 1's `num_asvs` and `total_reads`, before priors.
@@ -2721,6 +2739,11 @@ fn denoise_and_serialize(
         sample: sample.to_string(),
         input_file: input_file.to_string(),
         source_fastq,
+        uniques_md5: derep::uniques_md5(
+            raw_inputs
+                .iter()
+                .map(|r| (r.seq.as_str(), u64::from(r.abundance))),
+        ),
         num_asvs: asvs.len(),
         total_reads,
         round1,

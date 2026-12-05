@@ -206,6 +206,13 @@ alignment of each correct member to its centre. Under `dada-pooled` it is the
 pooled cluster's value in every sample, as R reports it. `merge-pairs` uses it
 to choose the base at an overlap mismatch.
 
+**`uniques_md5`** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)) —
+a fingerprint of the uniques `map` indexes, in that order: MD5 over
+`SEQUENCE<TAB>count<NL>` per unique, the sequence uppercased. The same uniques
+give the same value whether `dada` read a FASTQ or its derep JSON, and under
+every mode. `kdist-calibrate --from-dada` checks the derep it pairs with an
+output against it.
+
 **Error-model identity** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
 `params` names the model each sample was denoised with, under all three modes:
 

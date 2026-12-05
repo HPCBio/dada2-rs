@@ -284,7 +284,11 @@ struct DadaSample {
 /// Read a derep JSON's uniques in denoising input order (abundance-descending,
 /// matching `load_derep_for_dada`): no subsample — indices must line up with the
 /// dada `map`. Returns (encoded seqs, counts).
-fn load_derep_aligned(path: &Path) -> io::Result<(Vec<Vec<u8>>, Vec<u64>)> {
+/// A derep's uniques in dada's order, encoded, with their counts and
+/// [`crate::derep::uniques_md5`].
+type AlignedDerep = (Vec<Vec<u8>>, Vec<u64>, String);
+
+fn load_derep_aligned(path: &Path) -> io::Result<AlignedDerep> {
     let f = File::open(path).with_path(path)?;
     let mut txt = String::new();
     if path.extension().and_then(|e| e.to_str()) == Some("gz") {
@@ -300,12 +304,12 @@ fn load_derep_aligned(path: &Path) -> io::Result<(Vec<Vec<u8>>, Vec<u64>)> {
             format!("{}: not a derep JSON (no `uniques`)", path.display()),
         )
     })?;
-    let mut seqs: Vec<(Vec<u8>, u64)> = uniques
+    let mut seqs: Vec<(&str, u64)> = uniques
         .iter()
         .filter_map(|e| {
             let s = e.get("sequence")?.as_str()?;
             let c = e.get("count").and_then(|c| c.as_u64()).unwrap_or(1);
-            Some((encode(s), c))
+            Some((s, c))
         })
         .collect();
     // Mirror load_derep_for_dada: only re-sort when the producer didn't declare
@@ -313,7 +317,9 @@ fn load_derep_aligned(path: &Path) -> io::Result<(Vec<Vec<u8>>, Vec<u64>)> {
     if v.get("sort_order").and_then(|s| s.as_str()) != Some("abundance_desc") {
         seqs.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
     }
-    Ok(seqs.into_iter().unzip())
+    let md5 = crate::derep::uniques_md5(seqs.iter().copied());
+    let (enc, counts) = seqs.into_iter().map(|(s, c)| (encode(s), c)).unzip();
+    Ok((enc, counts, md5))
 }
 
 /// Read just the `sample` field of a derep JSON (gzip-transparent), for
@@ -470,10 +476,35 @@ fn load_dada(dada_path: &Path, derep_dir: &Path, p: &Params) -> io::Result<DadaS
         .map(|e| e.as_u64().map(|u| u as usize))
         .collect();
 
-    // Locate and load the matching derep input.
-    let derep_path = find_derep_for_sample(derep_dir, &name)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dada_path.display())))?;
-    let (enc, counts) = load_derep_aligned(&derep_path)?;
+    // Locate the derep dada read: the file it recorded, else the name scan
+    // (outputs from FASTQ input, or a renamed derep).
+    let recorded = v
+        .get("input_file")
+        .and_then(|f| f.as_str())
+        .filter(|f| f.ends_with(".json") || f.ends_with(".json.gz"))
+        .map(|f| derep_dir.join(f))
+        .filter(|p| p.is_file());
+    let derep_path = match recorded {
+        Some(p) => p,
+        None => find_derep_for_sample(derep_dir, &name)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dada_path.display())))?,
+    };
+    let (enc, counts, md5) = load_derep_aligned(&derep_path)?;
+    // The fingerprint (#297) also catches a regenerated derep of the same size;
+    // older outputs without one fall back to the count check.
+    if let Some(want) = v.get("uniques_md5").and_then(|m| m.as_str())
+        && want != md5
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{name}: derep {} does not hold the uniques {} denoised \
+                 (uniques_md5 {md5}, dada recorded {want}); regenerate from the same derep",
+                derep_path.display(),
+                dada_path.display(),
+            ),
+        ));
+    }
     if enc.len() != map.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

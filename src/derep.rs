@@ -8,6 +8,24 @@ use std::io::{self, BufReader};
 use noodles::fastq;
 use rayon::prelude::*;
 
+/// Fingerprint of a sample's uniques in the order dada denoised them (#297):
+/// MD5 over `SEQUENCE<TAB>count<NL>` per unique, the sequence uppercased. A dada
+/// output records it so a derep paired with it later can be checked against
+/// what was denoised, not only by count.
+pub fn uniques_md5<'a>(uniques: impl IntoIterator<Item = (&'a str, u64)>) -> String {
+    use md5::{Digest as _, Md5};
+    let mut h = Md5::new();
+    for (seq, n) in uniques {
+        if seq.bytes().any(|b| b.is_ascii_lowercase()) {
+            h.update(seq.to_ascii_uppercase());
+        } else {
+            h.update(seq);
+        }
+        h.update(format!("\t{n}\n"));
+    }
+    format!("{:x}", h.finalize())
+}
+
 /// Per-position Phred quality sums are stored as `u32` (deferred division,
 /// issue #23: keep the integer sum and divide by abundance on demand).
 ///

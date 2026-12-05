@@ -998,3 +998,61 @@ fn sequence_tables_carry_denoising_provenance() {
         );
     }
 }
+
+/// `kdist-calibrate --from-dada` finds the derep a dada output recorded, even
+/// under a name the sample-name scan cannot match, and refuses one whose
+/// uniques differ from what dada denoised even at the same count (#297).
+#[test]
+fn kdist_from_dada_uses_recorded_derep_and_checks_it() {
+    let dir = scratch("kdist_recorded_derep");
+    let err = err_model();
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let (good, bad) = (dir.join("good"), dir.join("bad"));
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::create_dir_all(&bad).unwrap();
+
+    // The scan looks for `sam1F.*`; this name only the recorded file can find.
+    let derep = good.join("renamed.json");
+    run(&["derep", &s(&fixture("sam1F.fastq.gz")), "-o", &s(&derep)]);
+    let dada = dir.join("sam1F.json");
+    run(&[
+        "dada",
+        &s(&derep),
+        "--error-model",
+        &s(&err),
+        "-o",
+        &s(&dada),
+    ]);
+    let calibrate = |derep_dir: &Path| {
+        std::process::Command::new(common::BIN)
+            .args([
+                "kdist-calibrate",
+                "--from-dada",
+                &s(&dada),
+                "--derep-dir",
+                &s(derep_dir),
+                "-o",
+                &s(&dir.join("kdist.tsv")),
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = calibrate(&good);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Same file name and unique count, one base changed in the last unique.
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&derep).unwrap()).unwrap();
+    let last = v["uniques"].as_array_mut().unwrap().last_mut().unwrap();
+    let seq = last["sequence"].as_str().unwrap();
+    let flipped = if seq.starts_with('A') { "C" } else { "A" };
+    last["sequence"] = serde_json::json!(format!("{flipped}{}", &seq[1..]));
+    std::fs::write(bad.join("renamed.json"), serde_json::to_vec(&v).unwrap()).unwrap();
+    let out = calibrate(&bad);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("does not hold the uniques"), "{stderr}");
+}
