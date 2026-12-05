@@ -68,11 +68,13 @@ reproducible without setting it.
     That spread is inherent to the bootstrap, not a defect — but it is worth
     knowing which of your calls live in it.
 
-    R DADA2's `assignTaxonomy` cannot offer the same guarantee: its RNG advances
-    across sequences C-side and `set.seed()` does not reach it, so its output
-    depends on input order ([benjjneb/dada2#1115](https://github.com/benjjneb/dada2/issues/1115)).
-    Comparisons against R therefore have to be statistical rather than
-    exact-match.
+    R DADA2's `assignTaxonomy` gives a weaker guarantee. `set.seed()` fixes its
+    bootstrap draws, but they come from one stream shared by all queries, so a
+    sequence's result depends on the input order, and exact ties are broken
+    with an unseeded RNG ([benjjneb/dada2#1115](https://github.com/benjjneb/dada2/issues/1115),
+    [#2211](https://github.com/benjjneb/dada2/issues/2211)). The two tools
+    cannot share a random stream, so comparisons against R are statistical
+    rather than exact-match.
 
 ## Performance
 
@@ -92,6 +94,50 @@ to 9 (smallest). See [compressed output](index.md#compressed-output).
 ## Diagnostics
 
 **`--verbose`** — progress to stderr.
+
+## Relation to R DADA2 and the RDP classifier
+
+The goal is parity with R's `assignTaxonomy`. On SILVA 138.2, dada2-rs and R
+disagree on no more assignments than either tool does with itself between two
+seeds, and never name a different taxon (see
+[Taxonomic assignment](../results.md#taxonomic-assignment)).
+
+R's `assignTaxonomy` implements the naive Bayesian classifier of
+[Wang et al. 2007](https://doi.org/10.1128/AEM.00062-07), the
+[RDP classifier](https://github.com/rdpstaff/classifier). The model and the
+bootstrap are the same in all three:
+
+- **Words:** 8-mers. Each training sequence counts each distinct word once; a
+  query uses every valid word it contains.
+- **Model:** word prior (n + 0.5) / (N + 1) over all training sequences, and
+  P(word | genus) = (m + prior) / (M + 1), for a word in m of a genus's M
+  sequences.
+- **Bootstrap:** 100 replicates, each drawing one eighth of the query's words
+  with replacement. The confidence at a rank is the share of replicates whose
+  genus has the same ancestor there.
+
+Where dada2-rs follows R rather than RDP:
+
+| | RDP classifier | R DADA2 and dada2-rs |
+|---|---|---|
+| Tie for the best genus | first genus | chosen at random |
+| Orientation | detected automatically | `--try-rc` keeps the better-scoring strand |
+| Short input | needs ≥ 50 bp and ≥ 42 valid words | needs ≥ 50 bp |
+| Query bases | `ACGTU`, either case | uppercase `ACGT`; other words skipped |
+| Default threshold | 80% (50% suggested below 250 bp) | `--min-boot 50` |
+
+Where dada2-rs differs from R:
+
+- **Bootstrap random numbers** are drawn per sequence, keyed on the sequence,
+  so a call does not depend on input order or thread count. RDP also reseeds
+  per sequence; R uses one stream for all queries
+  ([#187](https://github.com/HPCBio/dada2-rs/issues/187)).
+- **Lowercase reference sequences** are not uppercased, as R's reader does,
+  so their k-mers are lost ([#400](https://github.com/HPCBio/dada2-rs/issues/400)).
+
+The word size is fixed at 8, as in R; RDP can change it but recommends 8. The
+model table holds one value per genus per possible word, 1.34 GB for SILVA
+138.2, and grows fourfold with each step in word size.
 
 ## See also
 

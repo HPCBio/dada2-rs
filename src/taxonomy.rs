@@ -84,19 +84,6 @@ fn tax_kmer(window: &[u8], k: usize) -> Option<usize> {
     Some(kmer)
 }
 
-/// Fill a presence/absence bit-vector (`kvec`) for all valid k-mers in `seq`.
-/// `kvec` must have length `4^k`.
-/// Equivalent to C++ `tax_kvec`.
-fn tax_kvec(seq: &[u8], k: usize, kvec: &mut [u8]) {
-    kvec.fill(0);
-    let klen = seq.len().saturating_sub(k - 1);
-    for i in 0..klen {
-        if let Some(km) = tax_kmer(&seq[i..], k) {
-            kvec[km] = 1;
-        }
-    }
-}
-
 /// Collect sorted k-mer indices for all valid k-mers in `seq`.
 /// Equivalent to C++ `tax_karray`.
 fn tax_karray(seq: &[u8], k: usize) -> Vec<usize> {
@@ -116,38 +103,37 @@ fn tax_karray(seq: &[u8], k: usize) -> Vec<usize> {
 /// Equivalent to C++ `get_best_genus`.
 fn get_best_genus(
     karray: &[usize],
-    n_kmers: usize,
     ngenus: usize,
     lgk: &[f32],
+    logp: &mut [f32],
     rng: &mut SmallRng,
 ) -> (usize, f32) {
+    // Every genus's sum, accumulated k-mer by k-mer in `karray` order, so each
+    // is the same f32 sum R computes genus by genus.
+    logp.fill(0.0);
+    for &km in karray {
+        let row = &lgk[km * ngenus..(km + 1) * ngenus];
+        for (acc, &v) in logp.iter_mut().zip(row) {
+            *acc += v;
+        }
+    }
+
     let mut max_g = 0usize;
     let mut max_logp = f32::NEG_INFINITY;
     let mut nmax = 0u32;
-
-    for g in 0..ngenus {
-        let lgk_v = &lgk[g * n_kmers..];
-        let mut logp = 0.0f32;
-        let mut early_exit = false;
-
-        for &km in karray {
-            logp += lgk_v[km];
-            // Early-exit: this genus can't beat the current best.
-            if logp < max_logp {
-                early_exit = true;
-                break;
-            }
-        }
-        if early_exit {
+    for (g, &lp) in logp.iter().enumerate() {
+        // R stops a genus once its partial sum falls below the best so far.
+        // Every table entry is negative, so partial sums only fall, and such a
+        // genus ends strictly below the best: skipping it here is the same.
+        if lp < max_logp {
             continue;
         }
-
-        if max_logp > 0.0 || logp > max_logp {
+        if max_logp > 0.0 || lp > max_logp {
             // New maximum.
-            max_logp = logp;
+            max_logp = lp;
             max_g = g;
             nmax = 1;
-        } else if logp == max_logp {
+        } else if lp == max_logp {
             // Tied: keep with probability 1/nmax (reservoir sampling).
             nmax += 1;
             let u: f64 = Standard.sample(rng);
@@ -159,6 +145,132 @@ fn get_best_genus(
     (max_g, max_logp)
 }
 
+/// A per-genus count of references containing a k-mer.
+trait KmerCount: Copy + Default + Send + Sync {
+    fn incr(&mut self);
+    fn value(self) -> f32;
+}
+
+impl KmerCount for u16 {
+    fn incr(&mut self) {
+        *self += 1;
+    }
+    fn value(self) -> f32 {
+        self as f32
+    }
+}
+
+impl KmerCount for u32 {
+    fn incr(&mut self) {
+        *self += 1;
+    }
+    fn value(self) -> f32 {
+        self as f32
+    }
+}
+
+/// Table of `log P(kmer | genus)`, k-mer-major (`lgk[km * ngenus + g]`): the
+/// classifier's model as R's `C_assign_taxonomy2` builds it, transposed so one
+/// query k-mer reads one contiguous row of genera (#396).
+fn build_log_table(refs: &[&[u8]], ref_to_genus: &[usize], ngenus: usize, k: usize) -> Vec<f32> {
+    let mut refs_by_genus: Vec<Vec<usize>> = vec![Vec::new(); ngenus];
+    for (i, &g) in ref_to_genus.iter().enumerate() {
+        refs_by_genus[g].push(i);
+    }
+    // u16 counts halve the per-block buffer; a genus can only overflow them
+    // past 65,535 references (SILVA 138.2's largest has 11,639).
+    if refs_by_genus.iter().all(|m| m.len() <= u16::MAX as usize) {
+        log_table_from_counts::<u16>(refs, &refs_by_genus, k, GENUS_BLOCK)
+    } else {
+        log_table_from_counts::<u32>(refs, &refs_by_genus, k, GENUS_BLOCK)
+    }
+}
+
+/// Genera counted at a time while building the table: 1,024 genera of u16
+/// counts at k = 8 is a 128 MiB buffer.
+const GENUS_BLOCK: usize = 1024;
+
+fn log_table_from_counts<C: KmerCount>(
+    refs: &[&[u8]],
+    refs_by_genus: &[Vec<usize>],
+    k: usize,
+    genus_block: usize,
+) -> Vec<f32> {
+    let n_kmers = 1usize << (2 * k);
+    let ngenus = refs_by_genus.len();
+    let nref: usize = refs_by_genus.iter().map(Vec::len).sum();
+    const BLOCK: usize = 64;
+
+    // Genera are counted a block at a time, so only one block's counts are
+    // held beside the table: counts[g * n_kmers + km] is the number of genus
+    // g0 + g references containing km. Each block's counts go into the table
+    // k-mer-major, and n_with[km] sums them over genera.
+    let mut lgk = vec![0.0f32; n_kmers * ngenus];
+    let mut n_with = vec![0u32; n_kmers];
+    let mut counts = vec![C::default(); genus_block.min(ngenus) * n_kmers];
+    for (gb, block) in refs_by_genus.chunks(genus_block).enumerate() {
+        let g0 = gb * genus_block;
+        let counts = &mut counts[..block.len() * n_kmers];
+        counts
+            .par_chunks_mut(n_kmers)
+            .zip(block.par_iter())
+            .for_each_init(
+                || vec![0u32; n_kmers],
+                |seen, (row, members)| {
+                    row.fill(C::default());
+                    for &i in members {
+                        distinct_kmers(refs[i], k, i as u32 + 1, seen, |km| row[km].incr());
+                    }
+                },
+            );
+
+        // Written in blocks of k-mers so the strided reads of `counts` stay
+        // local.
+        let counts = &*counts;
+        lgk.par_chunks_mut(ngenus * BLOCK)
+            .zip(n_with.par_chunks_mut(BLOCK))
+            .enumerate()
+            .for_each(|(b, (out, total))| {
+                let lo = b * BLOCK;
+                for g in 0..block.len() {
+                    let row = &counts[g * n_kmers + lo..g * n_kmers + lo + total.len()];
+                    for (j, &n) in row.iter().enumerate() {
+                        out[j * ngenus + g0 + g] = n.value();
+                        total[j] += n.value() as u32;
+                    }
+                }
+            });
+    }
+
+    // log((count + prior) / (genus size + 1)), in place. prior[km] is
+    // (references containing km + 0.5) / (1 + nref); the integer count equals
+    // R's f32 sum over genera, which is exact below 2^24, as is each count.
+    let denom: Vec<f32> = refs_by_genus.iter().map(|m| m.len() as f32 + 1.0).collect();
+    lgk.par_chunks_mut(ngenus)
+        .zip(n_with.par_iter())
+        .for_each(|(row, &n)| {
+            let prior = (n as f32 + 0.5) / (1.0 + nref as f32);
+            for (x, &d) in row.iter_mut().zip(&denom) {
+                *x = ((*x + prior) / d).ln();
+            }
+        });
+    lgk
+}
+
+/// Call `f` once for each distinct valid k-mer of `seq`. `seen[km] == stamp`
+/// marks km as already reported; `stamp` must differ between calls that share
+/// `seen`.
+fn distinct_kmers(seq: &[u8], k: usize, stamp: u32, seen: &mut [u32], mut f: impl FnMut(usize)) {
+    for w in 0..seq.len().saturating_sub(k - 1) {
+        if let Some(km) = tax_kmer(&seq[w..], k)
+            && seen[km] != stamp
+        {
+            seen[km] = stamp;
+            f(km);
+        }
+    }
+}
+
 /// Classify a single query sequence (and optionally its reverse complement).
 ///
 /// Returns `None` if the sequence is shorter than `MIN_SEQ_LEN`.
@@ -168,9 +280,9 @@ fn classify_seq(
     seq: &[u8],
     rc: Option<&[u8]>,
     k: usize,
-    n_kmers: usize,
     ngenus: usize,
     lgk: &[f32],
+    logp: &mut [f32],
     rng: &mut SmallRng,
 ) -> Option<(usize, Vec<usize>)> {
     if seq.len() < MIN_SEQ_LEN {
@@ -178,12 +290,12 @@ fn classify_seq(
     }
 
     let karray = tax_karray(seq, k);
-    let (mut best_g, mut best_logp) = get_best_genus(&karray, n_kmers, ngenus, lgk, rng);
+    let (mut best_g, mut best_logp) = get_best_genus(&karray, ngenus, lgk, logp, rng);
     let mut best_karray = karray;
 
     if let Some(rc_seq) = rc {
         let karray_rc = tax_karray(rc_seq, k);
-        let (g_rc, logp_rc) = get_best_genus(&karray_rc, n_kmers, ngenus, lgk, rng);
+        let (g_rc, logp_rc) = get_best_genus(&karray_rc, ngenus, lgk, logp, rng);
         if logp_rc > best_logp {
             best_g = g_rc;
             best_logp = logp_rc;
@@ -297,46 +409,7 @@ pub fn assign_taxonomy(
     }
 
     let k = TAX_K;
-    let n_kmers = 1usize << (2 * k);
-
-    // ---- Build genus k-mer counts (M_g + 1) and cross-genus kmer prior ----
-    // genus_num_plus1[g] = number of refs in genus g, plus 1.
-    let mut genus_count = vec![1.0f32; ngenus]; // starts at 1 (the "+1")
-    for &g in ref_to_genus {
-        genus_count[g] += 1.0;
-    }
-
-    // kmer_prior[km] = (number of genera in which km appears) + 0.5, / (1 + nref)
-    // lgk[g * n_kmers + km] starts as raw count of refs-in-genus-g that contain km.
-    let mut kmer_prior = vec![0.0f32; n_kmers];
-    let mut lgk = vec![0.0f32; ngenus * n_kmers];
-    let mut ref_kv = vec![0u8; n_kmers];
-
-    for (i, seq) in refs.iter().enumerate() {
-        tax_kvec(seq, k, &mut ref_kv);
-        let g = ref_to_genus[i];
-        let lgk_v = &mut lgk[g * n_kmers..(g + 1) * n_kmers];
-        for km in 0..n_kmers {
-            if ref_kv[km] != 0 {
-                lgk_v[km] += 1.0;
-                kmer_prior[km] += 1.0;
-            }
-        }
-    }
-
-    // Finalise kmer prior.
-    for km in kmer_prior.iter_mut().take(n_kmers) {
-        *km = (*km + 0.5) / (1.0 + nref as f32);
-    }
-
-    // Convert counts to log probabilities: log((count + prior) / genus_num_plus1).
-    for g in 0..ngenus {
-        let lgk_v = &mut lgk[g * n_kmers..(g + 1) * n_kmers];
-        let denom = genus_count[g];
-        for km in 0..n_kmers {
-            lgk_v[km] = ((lgk_v[km] + kmer_prior[km]) / denom).ln();
-        }
-    }
+    let lgk = build_log_table(refs, ref_to_genus, ngenus, k);
 
     if verbose {
         eprintln!("Finished processing reference fasta.");
@@ -347,55 +420,61 @@ pub fn assign_taxonomy(
     // Each sequence gets its own RNG, derived from the sequence itself.
     let classified: Vec<Option<(usize, Vec<usize>)>> = (0..nseq)
         .into_par_iter()
-        .map(|j| {
-            let mut rng = make_rng(seed, seqs[j]);
-            let rc = if try_rc { Some(rcs[j]) } else { None };
-            classify_seq(seqs[j], rc, k, n_kmers, ngenus, &lgk, &mut rng)
-        })
+        .map_init(
+            || vec![0.0f32; ngenus],
+            |logp, j| {
+                let mut rng = make_rng(seed, seqs[j]);
+                let rc = if try_rc { Some(rcs[j]) } else { None };
+                classify_seq(seqs[j], rc, k, ngenus, &lgk, logp, &mut rng)
+            },
+        )
         .collect();
 
     // ---- Bootstrap in parallel ----
     // Use a different RNG stream from classification by XOR-ing with a constant.
     let boot_results: Vec<(Vec<u32>, Vec<Option<usize>>)> = (0..nseq)
         .into_par_iter()
-        .map(|j| {
-            let mut rng = make_rng(seed ^ 0xdead_beef_cafe_0000, seqs[j]);
-            let mut boot_counts = vec![0u32; nlevel];
-            let mut boot_taxa: Vec<Option<usize>> = vec![None; NBOOT];
+        .map_init(
+            || vec![0.0f32; ngenus],
+            |logp, j| {
+                let mut rng = make_rng(seed ^ 0xdead_beef_cafe_0000, seqs[j]);
+                let mut boot_counts = vec![0u32; nlevel];
+                let mut boot_taxa: Vec<Option<usize>> = vec![None; NBOOT];
 
-            if let Some((best_g, ref karray)) = classified[j] {
-                let arraylen = karray.len();
-                let sample_size = arraylen / 8;
+                if let Some((best_g, ref karray)) = classified[j] {
+                    let arraylen = karray.len();
+                    let sample_size = arraylen / 8;
 
-                for b in boot_taxa.iter_mut().take(NBOOT) {
-                    // Sample sample_size k-mers uniformly at random from karray.
-                    let bootarray: Vec<usize> = (0..sample_size)
-                        .map(|_| {
-                            let u: f64 = Standard.sample(&mut rng);
-                            let idx = (arraylen as f64 * u) as usize;
-                            karray[idx.min(arraylen - 1)]
-                        })
-                        .collect();
+                    for b in boot_taxa.iter_mut().take(NBOOT) {
+                        // Sample sample_size k-mers uniformly at random from karray.
+                        let bootarray: Vec<usize> = (0..sample_size)
+                            .map(|_| {
+                                let u: f64 = Standard.sample(&mut rng);
+                                let idx = (arraylen as f64 * u) as usize;
+                                karray[idx.min(arraylen - 1)]
+                            })
+                            .collect();
 
-                    let (boot_g, _) = get_best_genus(&bootarray, n_kmers, ngenus, &lgk, &mut rng);
-                    *b = Some(boot_g);
+                        let (boot_g, _) = get_best_genus(&bootarray, ngenus, &lgk, logp, &mut rng);
+                        *b = Some(boot_g);
 
-                    // Count levels where boot_g and best_g agree, stopping at first mismatch.
-                    if nlevel > 0 {
-                        for l in 0..nlevel {
-                            let bg = genus_tax[boot_g * nlevel + l];
-                            let mg = genus_tax[best_g * nlevel + l];
-                            if bg == mg {
-                                boot_counts[l] += 1;
-                            } else {
-                                break;
+                        // Count levels where boot_g and best_g agree, stopping at first mismatch.
+                        if nlevel > 0 {
+                            for l in 0..nlevel {
+                                let bg = genus_tax[boot_g * nlevel + l];
+                                let mg = genus_tax[best_g * nlevel + l];
+                                if bg == mg {
+                                    boot_counts[l] += 1;
+                                } else {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-            }
-            (boot_counts, boot_taxa)
-        })
+                (boot_counts, boot_taxa)
+            },
+        )
         .collect();
 
     // ---- Assemble result ----
@@ -684,6 +763,7 @@ pub fn assign_species(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::RngCore;
 
     /// Queries, references, reference→genus, genus→taxon-IDs.
     type Fixture = (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<usize>, Vec<usize>);
@@ -722,6 +802,172 @@ mod tests {
         }
         let genus_tax: Vec<usize> = (0..4usize).flat_map(|g| [g / 2, g]).collect();
         (queries, refs, ref_to_genus, genus_tax)
+    }
+
+    /// The table as R's `C_assign_taxonomy2` builds it: a presence vector per
+    /// reference, then a scan of every k-mer slot.
+    fn naive_log_table(
+        refs: &[&[u8]],
+        ref_to_genus: &[usize],
+        ngenus: usize,
+        k: usize,
+    ) -> Vec<f32> {
+        let n_kmers = 1usize << (2 * k);
+        let mut genus_count = vec![1.0f32; ngenus];
+        for &g in ref_to_genus {
+            genus_count[g] += 1.0;
+        }
+        let mut prior = vec![0.0f32; n_kmers];
+        let mut lgk = vec![0.0f32; ngenus * n_kmers];
+        let mut kv = vec![0u8; n_kmers];
+        for (i, seq) in refs.iter().enumerate() {
+            kv.fill(0);
+            for w in 0..seq.len().saturating_sub(k - 1) {
+                if let Some(km) = tax_kmer(&seq[w..], k) {
+                    kv[km] = 1;
+                }
+            }
+            let g = ref_to_genus[i];
+            for km in 0..n_kmers {
+                if kv[km] != 0 {
+                    lgk[g * n_kmers + km] += 1.0;
+                    prior[km] += 1.0;
+                }
+            }
+        }
+        for p in prior.iter_mut() {
+            *p = (*p + 0.5) / (1.0 + refs.len() as f32);
+        }
+        for g in 0..ngenus {
+            for km in 0..n_kmers {
+                let v = &mut lgk[g * n_kmers + km];
+                *v = ((*v + prior[km]) / genus_count[g]).ln();
+            }
+        }
+        lgk
+    }
+
+    /// The deduplicating, parallel build must give R's table bit for bit (#396).
+    /// Repeated k-mers within a reference and an N are what the dedup and the
+    /// validity check have to get right.
+    #[test]
+    fn log_table_matches_full_scan() {
+        let (_, mut refs, ref_to_genus, _) = fixture();
+        let head = refs[0][..60].to_vec();
+        refs[0].extend_from_slice(&head);
+        refs[1][30] = b'N';
+        let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
+        let ngenus = 4;
+        let n_kmers = 1usize << (2 * TAX_K);
+        let naive = naive_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
+        // The classifier's table is the naive one transposed to k-mer-major.
+        let want: Vec<f32> = (0..n_kmers * ngenus)
+            .map(|i| naive[(i % ngenus) * n_kmers + i / ngenus])
+            .collect();
+
+        let mut refs_by_genus = vec![Vec::new(); ngenus];
+        for (i, &g) in ref_to_genus.iter().enumerate() {
+            refs_by_genus[g].push(i);
+        }
+        // A block of 3 genera splits the 4 into two blocks, the last partial.
+        let tables = [
+            ("u16", build_log_table(&refs, &ref_to_genus, ngenus, TAX_K)),
+            (
+                "u32",
+                log_table_from_counts::<u32>(&refs, &refs_by_genus, TAX_K, GENUS_BLOCK),
+            ),
+            (
+                "u16, blocks of 3",
+                log_table_from_counts::<u16>(&refs, &refs_by_genus, TAX_K, 3),
+            ),
+        ];
+        for (name, got) in tables {
+            assert_eq!(got.len(), want.len());
+            let diff = got
+                .iter()
+                .zip(&want)
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count();
+            assert_eq!(diff, 0, "{name}: {diff} cells differ");
+        }
+    }
+
+    /// R's `get_best_genus`: genus by genus with an early exit, on the
+    /// genus-major table.
+    fn naive_best_genus(
+        karray: &[usize],
+        n_kmers: usize,
+        ngenus: usize,
+        lgk: &[f32],
+        rng: &mut SmallRng,
+    ) -> (usize, f32) {
+        let (mut max_g, mut max_logp, mut nmax) = (0usize, f32::NEG_INFINITY, 0u32);
+        for g in 0..ngenus {
+            let mut logp = 0.0f32;
+            let mut exited = false;
+            for &km in karray {
+                logp += lgk[g * n_kmers + km];
+                if logp < max_logp {
+                    exited = true;
+                    break;
+                }
+            }
+            if exited {
+                continue;
+            }
+            if max_logp > 0.0 || logp > max_logp {
+                (max_logp, max_g, nmax) = (logp, g, 1);
+            } else if logp == max_logp {
+                nmax += 1;
+                let u: f64 = Standard.sample(rng);
+                if u < 1.0 / nmax as f64 {
+                    max_g = g;
+                }
+            }
+        }
+        (max_g, max_logp)
+    }
+
+    /// The k-mer-major kernel must pick the same genus with the same random
+    /// draws as R's early-exit loop (#396). Genera 4–7 duplicate genera 0–3,
+    /// so their rows are equal and every best genus is tied: without ties the
+    /// draws would never be exercised.
+    #[test]
+    fn best_genus_matches_early_exit() {
+        let (queries, mut refs, mut ref_to_genus, _) = fixture();
+        for i in 0..refs.len() {
+            refs.push(refs[i].clone());
+            ref_to_genus.push(ref_to_genus[i] + 4);
+        }
+        let ngenus = 8;
+        let n_kmers = 1usize << (2 * TAX_K);
+        let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
+        let naive = naive_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
+        let lgk = build_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
+        let mut logp = vec![0.0f32; ngenus];
+
+        let mut ties = 0;
+        for (qi, q) in queries.iter().enumerate() {
+            let karray = tax_karray(q, TAX_K);
+            let mut pick = SmallRng::seed_from_u64(qi as u64);
+            for _ in 0..50 {
+                let sub: Vec<usize> = (0..karray.len() / 8)
+                    .map(|_| karray[(pick.next_u64() as usize) % karray.len()])
+                    .collect();
+                let mut r1 = SmallRng::seed_from_u64(7 + qi as u64);
+                let mut r2 = r1.clone();
+                let mut unused = r1.clone();
+                let want = naive_best_genus(&sub, n_kmers, ngenus, &naive, &mut r1);
+                let got = get_best_genus(&sub, ngenus, &lgk, &mut logp, &mut r2);
+                assert_eq!(got.0, want.0);
+                assert_eq!(got.1.to_bits(), want.1.to_bits());
+                // Same number of draws: the generators end in the same state.
+                let next = r1.next_u64();
+                assert_eq!(next, r2.next_u64());
+                ties += usize::from(next != unused.next_u64());
+            }
+        }
+        assert!(ties > 0, "fixture produced no ties; the test cannot fail");
     }
 
     fn classify(

@@ -86,6 +86,11 @@ minor versions may carry breaking changes).
 
 ### Changed
 
+- `assign-taxonomy` is 16–51× faster on SILVA 138.2 (#396): 44.9 → 2.7 s on
+  MiSeq SOP ASVs, 434 → 8.5 s on NovaSeq 16S, 481 → 28.8 s on PacBio HiFi
+  (48 threads). The model table is built in parallel, and stored k-mer-major so
+  each query k-mer adds to every genus at once. Output and peak memory are
+  unchanged. See [Taxonomic assignment](docs/results.md#taxonomic-assignment).
 - The version string is now valid SemVer (#339). Build tags are build
   metadata: one `+`, dot-separated, with the CPU target and profile labeled,
   e.g. `+cpu-native.profile-release-native` (was `+native+release-native`) and
