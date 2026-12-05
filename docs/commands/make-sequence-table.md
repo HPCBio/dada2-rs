@@ -63,7 +63,10 @@ the record onto the sample's entry, and a run's samples share one record:
 "sample_provenance": [[{"record": 0, "fwd": {"n_prior": 0}, "rev": {"n_prior": 0}}], ...]
 ```
 
-The second form is a `merge-pairs` sample. `remove-bimera-denovo` and
+The second form is a `merge-pairs` sample. A `dada-pseudo` sample's entry also
+carries its [`round1`](dada-pseudo.md#output) block, which
+[`track_reads.py`](../scripts/pipeline-helpers.md#pseudo-pooling-rounds) reads.
+`remove-bimera-denovo` and
 `collapse-no-mismatch` keep both fields. `merge-sequence-tables` re-indexes
 them, and a sample summed under `--repeats sum` lists one entry per table.
 Tables and `merge-pairs` files written before #297 carry none.

@@ -17,7 +17,9 @@ Inputs
 Output columns are emitted only when the corresponding input was supplied.
 For paired-end runs (two --dada files) the denoised columns are split into
 `denoisedF` and `denoisedR`; for single-end runs there is one `denoised`
-column.  The derep columns split the same way (`uniquesF`, `uniquesR`, ...)
+column.  When the --dada tables were built from `dada-pseudo` output,
+`denoised_r1` (or `denoisedF_r1`, `denoisedR_r1`) gives round 1's reads,
+before priors, beside round 2's.  The derep columns split the same way (`uniquesF`, `uniquesR`, ...)
 when --derep-rev is given.  Samples present in some steps but not others get 0
 in the missing columns.
 
@@ -113,10 +115,9 @@ def load_derep(paths: list[Path], counts: dict[str, dict[str, Any]], suffix: str
         row["singleton_frac" + suffix] = f"{singletons / uniques:.4f}" if uniques else "NA"
 
 
-def _load_seqtab_rowsums(path: Path) -> dict[str, int]:
-    """Read a sequence-table JSON (any table-producing subcommand) and return
-    {sample: row-sum} per sample."""
-    data = _load(
+def _load_seqtab(path: Path) -> dict:
+    """Read a sequence-table JSON (any table-producing subcommand)."""
+    return _load(
         path,
         {
             "make-sequence-table",
@@ -125,29 +126,51 @@ def _load_seqtab_rowsums(path: Path) -> dict[str, int]:
             "collapse-no-mismatch",
         },
     )
+
+
+def _rowsums(data: dict) -> dict[str, int]:
+    """{sample: row-sum} for a sequence table."""
     out: dict[str, int] = {}
     for sample, row_counts in zip(data.get("samples", []), data.get("counts", [])):
         out[sample] = int(sum(row_counts))
     return out
 
 
-def load_dada_seqtabs(paths: list[Path], counts: dict[str, dict[str, int]]) -> bool:
+def _round1_reads(data: dict) -> dict[str, int]:
+    """{sample: round-1 reads} from a table built from `dada-pseudo` output,
+    read from each sample's `sample_provenance` entries; empty otherwise."""
+    out: dict[str, int] = {}
+    for sample, entries in zip(data.get("samples", []), data.get("sample_provenance") or []):
+        r1 = [e["round1"]["total_reads"] for e in entries if "round1" in e]
+        if r1:
+            out[sample] = int(sum(r1))
+    return out
+
+
+def load_dada_seqtabs(
+    paths: list[Path], counts: dict[str, dict[str, int]]
+) -> tuple[bool, bool]:
     """Populate denoised counts from one or two sequence-table JSONs.
 
-    Returns True when paired-end (two paths supplied), False otherwise.
+    Returns (paired, round1): paired when two paths were supplied, round1 when
+    the tables carry `dada-pseudo` round-1 reads.
     """
     if not paths:
-        return False
+        return False, False
     if len(paths) > 2:
         raise SystemExit("--dada accepts at most 2 sequence-table JSONs (R1, R2)")
 
     paired = len(paths) == 2
+    round1 = False
     for idx, p in enumerate(paths):
-        rowsums = _load_seqtab_rowsums(p)
+        data = _load_seqtab(p)
         col = ("denoisedF", "denoisedR")[idx] if paired else "denoised"
-        for sample, n in rowsums.items():
+        for sample, n in _rowsums(data).items():
             counts.setdefault(sample, {})[col] = n
-    return paired
+        for sample, n in _round1_reads(data).items():
+            counts.setdefault(sample, {})[col + "_r1"] = n
+            round1 = True
+    return paired, round1
 
 
 def load_merge_pairs(path: Path | None, counts: dict[str, dict[str, int]]) -> None:
@@ -165,8 +188,7 @@ def load_seqtab(
 ) -> None:
     if path is None or label is None:
         return
-    rowsums = _load_seqtab_rowsums(path)
-    for sample, n in rowsums.items():
+    for sample, n in _rowsums(_load_seqtab(path)).items():
         counts.setdefault(sample, {})[label] = n
 
 
@@ -269,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         load_filter_trim(args.filter_and_trim, counts)
         load_derep(args.derep, counts, "F" if derep_paired else "")
         load_derep(args.derep_rev, counts, "R")
-        paired = load_dada_seqtabs(args.dada, counts)
+        paired, round1 = load_dada_seqtabs(args.dada, counts)
         load_merge_pairs(args.merge_pairs, counts)
         load_seqtab(args.length_filtered, counts, "prefiltered")
         load_seqtab(args.seqtab, counts, "nochim")
@@ -285,7 +307,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             cols += list(DEREP_COLS)
     if args.dada:
-        cols += ["denoisedF", "denoisedR"] if paired else ["denoised"]
+        denoised = ["denoisedF", "denoisedR"] if paired else ["denoised"]
+        if round1:
+            cols += [c + "_r1" for c in denoised]
+        cols += denoised
     if args.merge_pairs is not None:
         cols += ["merged"]
     if args.length_filtered is not None:

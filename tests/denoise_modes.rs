@@ -159,6 +159,21 @@ fn dada_pseudo_records_round1() {
         assert_eq!(p["round1"], want, "{sample}");
         assert!(d.get("round1").is_none(), "plain dada must not emit round1");
     }
+
+    // make-sequence-table keeps it on each sample's provenance entry.
+    let table = dir.join("table.json");
+    run(&[
+        "make-sequence-table",
+        pseudo.join("sam1F.json").to_str().unwrap(),
+        pseudo.join("sam2F.json").to_str().unwrap(),
+        "-o",
+        table.to_str().unwrap(),
+    ]);
+    let t = read(&table);
+    for (k, sample) in ["sam1F.json", "sam2F.json"].iter().enumerate() {
+        let want = read(&pseudo.join(sample))["round1"].clone();
+        assert_eq!(t["sample_provenance"][k][0]["round1"], want, "{sample}");
+    }
 }
 
 /// `--reestimate-err-between-rounds` must be strictly opt-in: with the flag off,

@@ -36,6 +36,9 @@ struct DadaOutput {
     dada2_rs_version: String,
     #[serde(default)]
     params: Option<Value>,
+    /// `dada-pseudo`'s round-1 result (#297).
+    #[serde(default)]
+    round1: Option<Value>,
     sample: Option<String>,
     asvs: Vec<DadaAsv>,
 }
@@ -65,6 +68,8 @@ struct SampleMergeResult {
 struct SampleCounts {
     name: String,
     provenance: Provenance,
+    /// A `dada-pseudo` input's `round1`, kept on the sample's entry.
+    round1: Option<Value>,
     /// In input order, so first-seen column order is defined by the input
     /// rather than by `HashMap` iteration (#240).
     counts: Vec<(String, u64)>,
@@ -136,6 +141,7 @@ fn parse_file(path: &Path, sample_name: Option<&str>) -> io::Result<Vec<SampleCo
                     fwd: None,
                     rev: None,
                 },
+                round1: out.round1,
                 counts,
             }])
         }
@@ -162,6 +168,7 @@ fn parse_file(path: &Path, sample_name: Option<&str>) -> io::Result<Vec<SampleCo
                         fwd: r.fwd_dada.map(Box::new),
                         rev: r.rev_dada.map(Box::new),
                     },
+                    round1: None,
                     counts: collapse_counts(
                         r.merged
                             .into_iter()
@@ -534,7 +541,10 @@ pub fn make_sequence_table(
     let sample_provenance = all_samples
         .iter_mut()
         .map(|s| {
-            let fields = lift_per_sample(&mut s.provenance);
+            let mut fields = lift_per_sample(&mut s.provenance);
+            if let Some(r) = s.round1.take() {
+                fields.insert("round1".to_owned(), r);
+            }
             vec![SampleProvenance {
                 record: index.intern(&s.provenance),
                 fields,

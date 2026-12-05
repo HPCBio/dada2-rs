@@ -94,6 +94,15 @@ python3 scripts/track_reads.py -f filtered/*.filter.json -r derep_fwd/*.json
 Paired runs reuse each sample name in `fwd/` and `rev/`, so the reverse files go
 to `--derep-rev`. A sample name repeated within one list is an error.
 
+### Pseudo-pooling rounds
+
+When the `--dada` tables were built from `dada-pseudo` output, `denoised_r1`
+(`denoisedF_r1` / `denoisedR_r1` if paired) precedes `denoised`. It gives round
+1's reads, before priors, from each sample's
+[`round1`](../commands/dada-pseudo.md#output) block. The gap to `denoised` is
+what the priors recovered for that sample. Tables from other modes have no
+`round1`, so the column is absent.
+
 ## `examples/import_mia.R`
 
 A **template, not a tool** — it lives in `examples/` because it hardcodes its
