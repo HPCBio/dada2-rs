@@ -45,7 +45,8 @@ them. The choice is about ecosystem consistency, not cryptographic strength.
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 
 **Provenance** ([#297](https://github.com/HPCBio/dada2-rs/issues/297)). The
-table records how each sample was denoised. `provenance` lists each distinct
+table records how each sample was denoised; [Tracing provenance](../provenance.md)
+shows how to query it. `provenance` lists each distinct
 record once, and `sample_provenance`, parallel to `samples`, gives each sample's
 entries pointing into it:
 
