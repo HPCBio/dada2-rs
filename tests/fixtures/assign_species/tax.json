@@ -1,0 +1,94 @@
+{
+ "dada2_rs_command": "assign-taxonomy",
+ "dada2_rs_version": "fixture",
+ "levels": [
+  "Kingdom",
+  "Phylum",
+  "Class",
+  "Order",
+  "Family",
+  "Genus"
+ ],
+ "assignments": [
+  {
+   "sequence_id": "conflict",
+   "sequence": "TCCCCTATACCTTACATTGGGCTTTAAGTGTGTCCTCTTGTACCTAGGCGGGTTCTCATATGTTTAAACCGCTTATTGTCCGCCACATGCCACGACACTCAAAGCATCGCACCATAATCA",
+   "taxonomy": [
+    "Bacteria",
+    "P",
+    "C",
+    "O",
+    "Rhizobiaceae",
+    "Pararhizobium"
+   ],
+   "bootstrap": [
+    100,
+    100,
+    100,
+    100,
+    100,
+    100
+   ]
+  },
+  {
+   "sequence_id": "control",
+   "sequence": "CGTTACACCCATCCTCTACCTTATAAGGCCATCCGTGGAGGTTCCTTGTGTAACACAACGTACGGTCGCTTTCCGGTATCAGGACGGCTATGCTGCTGATGCACGCGGAAGGAGGCAGTC",
+   "taxonomy": [
+    "Bacteria",
+    "P",
+    "C",
+    "O",
+    "Bacillaceae",
+    "Bacillus"
+   ],
+   "bootstrap": [
+    100,
+    100,
+    100,
+    100,
+    100,
+    100
+   ]
+  },
+  {
+   "sequence_id": "na",
+   "sequence": "GAATAGGAGTCACACGCCGTTAGGGCAATGCATGTAACAACTTAGGTAGATTATAGGGCGTCACTCTAGACTATATTGGAGGGAGTCGGGCAAGCCAACGATTACGGAGATTAAAAAGTA",
+   "taxonomy": [
+    "Bacteria",
+    "P",
+    "C",
+    "O",
+    "Lactobacillaceae",
+    null
+   ],
+   "bootstrap": [
+    100,
+    100,
+    100,
+    100,
+    100,
+    40
+   ]
+  },
+  {
+   "sequence_id": "escherichia",
+   "sequence": "TTATGAAGTATCCATAGTCACAACTGCACATTCGGGCGATTTCAGTAAGTCCATTTACGAACGTCCACCGCTGAGCACCCCAGTTGACGGATGTTACTGACGTTTATCGCAGCTTCTGTA",
+   "taxonomy": [
+    "Bacteria",
+    "P",
+    "C",
+    "O",
+    "Enterobacteriaceae",
+    "Escherichia"
+   ],
+   "bootstrap": [
+    100,
+    100,
+    100,
+    100,
+    100,
+    100
+   ]
+  }
+ ]
+}

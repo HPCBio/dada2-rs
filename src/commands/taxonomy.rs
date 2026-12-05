@@ -1,4 +1,7 @@
 //! Taxonomy: `assign-taxonomy`, `assign-species`, `tax-to-tsv`.
+//!
+//! `assign-species`'s genus check ports R DADA2's `addSpecies` and
+//! `matchGenera` (Benjamin Callahan, R/taxonomy.R).
 
 use std::{io, path::Path};
 
@@ -359,8 +362,13 @@ pub(crate) fn run_assign_species(args: cli::AssignSpeciesArgs) -> io::Result<()>
     );
 
     // ---- Build new levels: drop existing "Species", append new "Species" ----
-    let genus_idx = tax_in.levels.iter().position(|l| l == "Genus");
     let species_idx = tax_in.levels.iter().position(|l| l == "Species");
+    // R's addSpecies checks the Genus column, or the last column without one.
+    let genus_idx = tax_in.levels.iter().position(|l| l == "Genus").or_else(|| {
+        (0..tax_in.levels.len())
+            .rev()
+            .find(|&i| Some(i) != species_idx)
+    });
     let new_levels: Vec<String> = tax_in
         .levels
         .iter()
@@ -379,20 +387,18 @@ pub(crate) fn run_assign_species(args: cli::AssignSpeciesArgs) -> io::Result<()>
         bootstrap: Option<Vec<u32>>,
     }
 
+    let mut outcomes = [0usize; SpeciesOutcome::COUNT];
     let assignments_out: Vec<TaxAssignmentOut> = tax_in
         .assignments
         .into_iter()
         .zip(hits)
         .map(|(a, hit)| {
-            // Genus matching: when input has a Genus level, only fill species
-            // if the species hit's genus matches the assigned genus
-            // (mirrors R's matchGenera rules).
-            let species = match (genus_idx, hit.genus.as_deref()) {
-                (Some(gi), Some(hit_gen)) => match a.taxonomy.get(gi).and_then(|x| x.as_deref()) {
-                    Some(assigned_gen) if match_genera(assigned_gen, hit_gen) => hit.species,
-                    _ => None,
-                },
-                _ => hit.species,
+            let assigned_gen = genus_idx.and_then(|gi| a.taxonomy.get(gi)?.as_deref());
+            let outcome = species_outcome(&hit, assigned_gen);
+            outcomes[outcome as usize] += 1;
+            let species = match outcome {
+                SpeciesOutcome::Assigned => hit.species,
+                _ => None,
             };
 
             // Drop the old Species column from taxonomy + bootstrap, then
@@ -423,6 +429,8 @@ pub(crate) fn run_assign_species(args: cli::AssignSpeciesArgs) -> io::Result<()>
             }
         })
         .collect();
+
+    report_genus_drops(&outcomes);
 
     #[derive(Serialize)]
     struct AssignSpeciesOutput {
@@ -551,38 +559,81 @@ fn rc_bytes(seq: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Derive a base stem from a FASTQ path by stripping recognised extensions.
-///
-/// `sample1.fastq.gz` → `"sample1"`,  `sample2.fq` → `"sample2"`.
-/// Mirrors R DADA2's `matchGenera()`.  Returns `true` when the genus assigned
-/// by the taxonomy classifier (`gen_tax`) matches the genus of a species
-/// reference hit (`gen_binom`).  Tolerates split genus names like
-/// `Escherichia/Shigella` and the "Candidatus X" prefix form.
+/// Why a query did or did not get a species, in the order the checks run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SpeciesOutcome {
+    /// No reference contains the query.
+    NoHit,
+    /// More distinct species than `--allow-multiple` permits.
+    Ambiguous,
+    /// The matching references carry more than one genus name.
+    RefGenusConflict,
+    /// The input's genus is NA (below `--min-boot` in `assign-taxonomy`).
+    ClassifierGenusNa,
+    /// The input's genus differs from the references' genus.
+    GenusMismatch,
+    Assigned,
+}
+
+impl SpeciesOutcome {
+    const COUNT: usize = 6;
+}
+
+/// R's `addSpecies` rule: a species stands only when the references agree on
+/// one genus and it matches the input's genus under `matchGenera`.
+fn species_outcome(hit: &SpeciesHit, assigned_gen: Option<&str>) -> SpeciesOutcome {
+    if !hit.matched {
+        return SpeciesOutcome::NoHit;
+    }
+    if hit.species.is_none() {
+        return SpeciesOutcome::Ambiguous;
+    }
+    let Some(hit_gen) = hit.genus.as_deref() else {
+        return SpeciesOutcome::RefGenusConflict;
+    };
+    match assigned_gen {
+        None => SpeciesOutcome::ClassifierGenusNa,
+        Some(g) if match_genera(g, hit_gen) => SpeciesOutcome::Assigned,
+        Some(_) => SpeciesOutcome::GenusMismatch,
+    }
+}
+
+/// Exact species matches the genus check removed, so a run shows what R's
+/// rule discarded rather than reporting it as "no hit" (#391).
+fn report_genus_drops(outcomes: &[usize; SpeciesOutcome::COUNT]) {
+    let n = |o: SpeciesOutcome| outcomes[o as usize];
+    let conflict = n(SpeciesOutcome::RefGenusConflict);
+    let na = n(SpeciesOutcome::ClassifierGenusNa);
+    let mismatch = n(SpeciesOutcome::GenusMismatch);
+    let dropped = conflict + na + mismatch;
+    if dropped > 0 {
+        eprintln!(
+            "[assign-species] warning: the genus check removed {dropped} exact species \
+             match(es): {na} with no input genus, {mismatch} with a different input \
+             genus, {conflict} whose references carry more than one genus name."
+        );
+    }
+}
+
+/// Port of R DADA2's `matchGenera()` (R/taxonomy.R) with `split.glyph = "/"`:
+/// does the input's genus `gen_tax` match the references' genus `gen_binom`?
+/// True when equal, when `gen_tax` starts with `gen_binom` followed by a space,
+/// `_` or `/`, or when `gen_tax` ends with `/` + `gen_binom`.
 fn match_genera(gen_tax: &str, gen_binom: &str) -> bool {
+    if gen_tax.is_empty() || gen_binom.is_empty() {
+        return false;
+    }
     if gen_tax == gen_binom {
         return true;
     }
-    // gen_tax starts with "<gen_binom> " — e.g. "Candidatus Saccharimonas" vs "Candidatus".
-    if gen_tax.len() > gen_binom.len()
-        && gen_tax.starts_with(gen_binom)
-        && gen_tax.as_bytes()[gen_binom.len()] == b' '
+    if let Some(rest) = gen_tax.strip_prefix(gen_binom)
+        && matches!(rest.as_bytes().first(), Some(b' ' | b'_' | b'/'))
     {
         return true;
     }
-    // gen_binom is a "/"-split genus that contains gen_tax at either end.
-    if gen_binom.starts_with(gen_tax)
-        && gen_binom.len() > gen_tax.len()
-        && gen_binom.as_bytes()[gen_tax.len()] == b'/'
-    {
-        return true;
-    }
-    if gen_binom.ends_with(gen_tax)
-        && gen_binom.len() > gen_tax.len()
-        && gen_binom.as_bytes()[gen_binom.len() - gen_tax.len() - 1] == b'/'
-    {
-        return true;
-    }
-    false
+    gen_tax
+        .strip_suffix(gen_binom)
+        .is_some_and(|head| head.ends_with('/'))
 }
 
 #[cfg(test)]
@@ -590,22 +641,66 @@ mod tests {
     use super::*;
 
     #[test]
+    /// Every case checked against R 1.40.0 `dada2:::matchGenera` (#391).
     fn match_genera_rules() {
-        // Exact match.
-        assert!(match_genera("Lactobacillus", "Lactobacillus"));
+        let r_truth = [
+            ("Lactobacillus", "Lactobacillus", true),
+            ("Escherichia/Shigella", "Escherichia", true),
+            ("Escherichia/Shigella", "Shigella", true),
+            ("Clostridium_sensu_stricto_1", "Clostridium", true),
+            ("Candidatus Saccharimonas", "Candidatus", true),
+            // The split name belongs on the input side, not the reference side.
+            ("Escherichia", "Escherichia/Shigella", false),
+            ("Shigella", "Escherichia/Shigella", false),
+            ("Escherichia-Shigella", "Escherichia/Shigella", false),
+            (
+                "Allorhizobium-Neorhizobium-Pararhizobium-Rhizobium",
+                "Rhizobium",
+                false,
+            ),
+            ("Salmonella", "Escherichia/Shigella", false),
+            ("Lactobacillus", "Streptococcus", false),
+            ("Lacto", "Lactobacillus", false),
+            ("Lactobacillus", "Lacto", false),
+            ("", "Lactobacillus", false),
+        ];
+        for (tax, binom, want) in r_truth {
+            assert_eq!(
+                match_genera(tax, binom),
+                want,
+                "matchGenera({tax:?}, {binom:?})"
+            );
+        }
+    }
 
-        // Split-genus reference: "/"-joined name on either side of gen_tax.
-        assert!(match_genera("Escherichia", "Escherichia/Shigella"));
-        assert!(match_genera("Shigella", "Escherichia/Shigella"));
-        assert!(!match_genera("Salmonella", "Escherichia/Shigella"));
-
-        // "Candidatus X" form: gen_tax has the prefix word that gen_binom is.
-        assert!(match_genera("Candidatus Saccharimonas", "Candidatus"));
-
-        // Mismatches.
-        assert!(!match_genera("Lactobacillus", "Streptococcus"));
-        // Substring without separator must not match.
-        assert!(!match_genera("Lacto", "Lactobacillus"));
-        assert!(!match_genera("Lactobacillus", "Lacto"));
+    #[test]
+    fn species_outcome_order() {
+        let hit = |genus: Option<&str>, species: Option<&str>, matched| SpeciesHit {
+            genus: genus.map(String::from),
+            species: species.map(String::from),
+            matched,
+        };
+        use SpeciesOutcome::*;
+        assert_eq!(species_outcome(&hit(None, None, false), Some("A")), NoHit);
+        assert_eq!(
+            species_outcome(&hit(Some("A"), None, true), Some("A")),
+            Ambiguous
+        );
+        assert_eq!(
+            species_outcome(&hit(None, Some("x"), true), Some("A")),
+            RefGenusConflict
+        );
+        assert_eq!(
+            species_outcome(&hit(Some("A"), Some("x"), true), None),
+            ClassifierGenusNa
+        );
+        assert_eq!(
+            species_outcome(&hit(Some("B"), Some("x"), true), Some("A")),
+            GenusMismatch
+        );
+        assert_eq!(
+            species_outcome(&hit(Some("A"), Some("x"), true), Some("A")),
+            Assigned
+        );
     }
 }
