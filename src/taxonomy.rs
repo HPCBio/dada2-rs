@@ -177,83 +177,98 @@ fn build_log_table(refs: &[&[u8]], ref_to_genus: &[usize], ngenus: usize, k: usi
     for (i, &g) in ref_to_genus.iter().enumerate() {
         refs_by_genus[g].push(i);
     }
-    // u16 counts halve the transient memory; a genus can only overflow them
+    // u16 counts halve the per-block buffer; a genus can only overflow them
     // past 65,535 references (SILVA 138.2's largest has 11,639).
     if refs_by_genus.iter().all(|m| m.len() <= u16::MAX as usize) {
-        log_table_from_counts::<u16>(refs, &refs_by_genus, k)
+        log_table_from_counts::<u16>(refs, &refs_by_genus, k, GENUS_BLOCK)
     } else {
-        log_table_from_counts::<u32>(refs, &refs_by_genus, k)
+        log_table_from_counts::<u32>(refs, &refs_by_genus, k, GENUS_BLOCK)
     }
 }
+
+/// Genera counted at a time while building the table: 1,024 genera of u16
+/// counts at k = 8 is a 128 MiB buffer.
+const GENUS_BLOCK: usize = 1024;
 
 fn log_table_from_counts<C: KmerCount>(
     refs: &[&[u8]],
     refs_by_genus: &[Vec<usize>],
     k: usize,
+    genus_block: usize,
 ) -> Vec<f32> {
     let n_kmers = 1usize << (2 * k);
     let ngenus = refs_by_genus.len();
+    let nref: usize = refs_by_genus.iter().map(Vec::len).sum();
+    const BLOCK: usize = 64;
 
-    // counts[g * n_kmers + km]: genus-g references containing km. Each
-    // reference adds its distinct k-mers; `seen[km] == i + 1` marks km as
-    // already counted for reference i.
-    let mut counts = vec![C::default(); ngenus * n_kmers];
-    counts
-        .par_chunks_mut(n_kmers)
-        .zip(refs_by_genus.par_iter())
-        .for_each_init(
-            || vec![0u32; n_kmers],
-            |seen, (row, members)| {
-                for &i in members {
-                    let stamp = i as u32 + 1;
-                    let seq = refs[i];
-                    for w in 0..seq.len().saturating_sub(k - 1) {
-                        if let Some(km) = tax_kmer(&seq[w..], k)
-                            && seen[km] != stamp
-                        {
-                            seen[km] = stamp;
-                            row[km].incr();
-                        }
+    // Genera are counted a block at a time, so only one block's counts are
+    // held beside the table: counts[g * n_kmers + km] is the number of genus
+    // g0 + g references containing km. Each block's counts go into the table
+    // k-mer-major, and n_with[km] sums them over genera.
+    let mut lgk = vec![0.0f32; n_kmers * ngenus];
+    let mut n_with = vec![0u32; n_kmers];
+    let mut counts = vec![C::default(); genus_block.min(ngenus) * n_kmers];
+    for (gb, block) in refs_by_genus.chunks(genus_block).enumerate() {
+        let g0 = gb * genus_block;
+        let counts = &mut counts[..block.len() * n_kmers];
+        counts
+            .par_chunks_mut(n_kmers)
+            .zip(block.par_iter())
+            .for_each_init(
+                || vec![0u32; n_kmers],
+                |seen, (row, members)| {
+                    row.fill(C::default());
+                    for &i in members {
+                        distinct_kmers(refs[i], k, i as u32 + 1, seen, |km| row[km].incr());
+                    }
+                },
+            );
+
+        // Written in blocks of k-mers so the strided reads of `counts` stay
+        // local.
+        let counts = &*counts;
+        lgk.par_chunks_mut(ngenus * BLOCK)
+            .zip(n_with.par_chunks_mut(BLOCK))
+            .enumerate()
+            .for_each(|(b, (out, total))| {
+                let lo = b * BLOCK;
+                for g in 0..block.len() {
+                    let row = &counts[g * n_kmers + lo..g * n_kmers + lo + total.len()];
+                    for (j, &n) in row.iter().enumerate() {
+                        out[j * ngenus + g0 + g] = n.value();
+                        total[j] += n.value() as u32;
                     }
                 }
-            },
-        );
+            });
+    }
 
-    // prior[km]: (references containing km + 0.5) / (1 + nref). Counts are
-    // integers below 2^24, so the f32 sums are exact in any order.
-    const COLS: usize = 4096;
-    let nref: usize = refs_by_genus.iter().map(Vec::len).sum();
-    let mut prior = vec![0.0f32; n_kmers];
-    prior.par_chunks_mut(COLS).enumerate().for_each(|(c, p)| {
-        let (lo, hi) = (c * COLS, c * COLS + p.len());
-        for row in counts.chunks(n_kmers) {
-            for (x, &n) in p.iter_mut().zip(&row[lo..hi]) {
-                *x += n.value();
-            }
-        }
-        for x in p.iter_mut() {
-            *x = (*x + 0.5) / (1.0 + nref as f32);
-        }
-    });
-
-    // log((count + prior) / (genus size + 1)), written k-mer-major in blocks
-    // of k-mers so the strided reads of `counts` stay local.
-    const BLOCK: usize = 64;
-    let mut lgk = vec![0.0f32; n_kmers * ngenus];
-    lgk.par_chunks_mut(ngenus * BLOCK)
-        .enumerate()
-        .for_each(|(b, out)| {
-            let lo = b * BLOCK;
-            let nk = out.len() / ngenus;
-            for (g, members) in refs_by_genus.iter().enumerate() {
-                let denom = members.len() as f32 + 1.0;
-                let row = &counts[g * n_kmers + lo..g * n_kmers + lo + nk];
-                for (j, &n) in row.iter().enumerate() {
-                    out[j * ngenus + g] = ((n.value() + prior[lo + j]) / denom).ln();
-                }
+    // log((count + prior) / (genus size + 1)), in place. prior[km] is
+    // (references containing km + 0.5) / (1 + nref); the integer count equals
+    // R's f32 sum over genera, which is exact below 2^24, as is each count.
+    let denom: Vec<f32> = refs_by_genus.iter().map(|m| m.len() as f32 + 1.0).collect();
+    lgk.par_chunks_mut(ngenus)
+        .zip(n_with.par_iter())
+        .for_each(|(row, &n)| {
+            let prior = (n as f32 + 0.5) / (1.0 + nref as f32);
+            for (x, &d) in row.iter_mut().zip(&denom) {
+                *x = ((*x + prior) / d).ln();
             }
         });
     lgk
+}
+
+/// Call `f` once for each distinct valid k-mer of `seq`. `seen[km] == stamp`
+/// marks km as already reported; `stamp` must differ between calls that share
+/// `seen`.
+fn distinct_kmers(seq: &[u8], k: usize, stamp: u32, seen: &mut [u32], mut f: impl FnMut(usize)) {
+    for w in 0..seq.len().saturating_sub(k - 1) {
+        if let Some(km) = tax_kmer(&seq[w..], k)
+            && seen[km] != stamp
+        {
+            seen[km] = stamp;
+            f(km);
+        }
+    }
 }
 
 /// Classify a single query sequence (and optionally its reverse complement).
@@ -854,11 +869,16 @@ mod tests {
         for (i, &g) in ref_to_genus.iter().enumerate() {
             refs_by_genus[g].push(i);
         }
+        // A block of 3 genera splits the 4 into two blocks, the last partial.
         let tables = [
             ("u16", build_log_table(&refs, &ref_to_genus, ngenus, TAX_K)),
             (
                 "u32",
-                log_table_from_counts::<u32>(&refs, &refs_by_genus, TAX_K),
+                log_table_from_counts::<u32>(&refs, &refs_by_genus, TAX_K, GENUS_BLOCK),
+            ),
+            (
+                "u16, blocks of 3",
+                log_table_from_counts::<u16>(&refs, &refs_by_genus, TAX_K, 3),
             ),
         ];
         for (name, got) in tables {
