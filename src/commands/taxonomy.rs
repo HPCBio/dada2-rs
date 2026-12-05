@@ -45,7 +45,7 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
     let rc_refs: Vec<&[u8]> = rcs.iter().map(|s| s.as_slice()).collect();
 
     // ---- Read and parse reference FASTA ----
-    let raw_refs = read_fasta_records(&ref_fasta).with_path(&ref_fasta)?;
+    let raw_refs = read_reference_fasta(&ref_fasta)?;
     let raw_refs: Vec<(String, Vec<u8>)> = raw_refs
         .into_iter()
         .filter(|(_, seq)| seq.len() >= MIN_REF_LEN)
@@ -299,15 +299,16 @@ pub(crate) fn run_assign_species(args: cli::AssignSpeciesArgs) -> io::Result<()>
     }
     let tax_in: AssignTaxIn = read_tagged_json(&input, &["assign-taxonomy"]).with_path(&input)?;
 
+    // Uppercased, as R's getSequences does (#400).
     let query_seqs_owned: Vec<Vec<u8>> = tax_in
         .assignments
         .iter()
-        .map(|a| a.sequence.as_bytes().to_vec())
+        .map(|a| a.sequence.to_ascii_uppercase().into_bytes())
         .collect();
     let query_seqs: Vec<&[u8]> = query_seqs_owned.iter().map(|s| s.as_slice()).collect();
 
     // ---- Read and parse species reference FASTA ----
-    let raw_refs = read_fasta_records(&ref_fasta).with_path(&ref_fasta)?;
+    let raw_refs = read_reference_fasta(&ref_fasta)?;
     let mut ref_seqs_owned: Vec<Vec<u8>> = Vec::new();
     let mut ref_genus_owned: Vec<String> = Vec::new();
     let mut ref_species_owned: Vec<String> = Vec::new();
@@ -505,14 +506,31 @@ pub(crate) fn run_tax_to_tsv(args: cli::TaxToTsvArgs) -> io::Result<()> {
     Ok(())
 }
 
-/// Collect all FASTQ files (`.fastq`, `.fastq.gz`, `.fq`, `.fq.gz`) from a directory.
-/// Returns paths in arbitrary order; the caller is responsible for sorting or shuffling.
+/// Read a reference FASTA, sequences uppercased as R's `readFasta` does: the
+/// k-mer and containment matches accept only uppercase `ACGT` (#400).
+fn read_reference_fasta(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut records = read_fasta_records(path).with_path(path)?;
+    for (_, seq) in &mut records {
+        seq.make_ascii_uppercase();
+    }
+    Ok(records)
+}
+
 /// Read query sequences from a FASTA file or a sequence-table JSON.
 ///
-/// Returns `(sequence_id, sequence_bytes)` pairs.  The input format is
-/// detected by file extension: `.json` (or `.json.gz`) triggers JSON parse;
-/// anything else is treated as FASTA.
+/// Returns `(sequence_id, sequence_bytes)` pairs, sequences uppercased as R's
+/// `getSequences` does (#400).  The input format is detected by file
+/// extension: `.json` (or `.json.gz`) triggers JSON parse; anything else is
+/// treated as FASTA.
 fn read_query_sequences(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut records = read_query_records(path)?;
+    for (_, seq) in &mut records {
+        seq.make_ascii_uppercase();
+    }
+    Ok(records)
+}
+
+fn read_query_records(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let is_json = ext == "json"
         || path
