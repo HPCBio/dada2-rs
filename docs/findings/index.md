@@ -344,6 +344,13 @@ reader benefit. Three homes, and only three:
   bitmaps into one arena and puts `Raw`'s hot fields in its first cache line:
   NovaSeq screen pass −49%, `dada-pooled` −25%; neither change alone gains
   more than a third of that.
+- [The taxonomy classifier's table](taxonomy-table-layout.md) — `assign-taxonomy`
+  ran at R's speed because it ported R's table layout. Building the table from
+  each reference's distinct k-mers in parallel, and storing it k-mer-major so
+  each query k-mer adds one contiguous row to every genus, made it **16–51×
+  faster with identical output**. R's early exit is shown to be redundant in
+  that order. A caution: the transpose held two copies and pushed PacBio's peak
+  above R's until genera were counted in blocks.
 - [Inside `b_compare`: the serial remainder](compare-serial-fold.md) — the 329 s
   (48% of `run_dada`) that was neither the parallel map nor the store. Attributed
   first, on the issue's own insistence that an optimisation not be designed

@@ -270,7 +270,8 @@ from the pooled runs above.
   41 GB on NovaSeq.
 - **Classification is 16–55× faster than R.** It ran at R's speed until #396
   built the model table in parallel and stored it k-mer-major, so each query
-  k-mer adds to every genus at once. On MiSeq, reading the reference now
+  k-mer adds to every genus at once
+  ([details](findings/taxonomy-table-layout.md)). On MiSeq, reading the reference now
   dominates: dada2-rs keeps 5.7 of 48 cores busy.
 - **Species assignment is 21–56× faster**, since R's step runs on one core.
 - **Assignments agree with R as closely as each tool agrees with itself.**
