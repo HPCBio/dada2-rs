@@ -84,19 +84,6 @@ fn tax_kmer(window: &[u8], k: usize) -> Option<usize> {
     Some(kmer)
 }
 
-/// Fill a presence/absence bit-vector (`kvec`) for all valid k-mers in `seq`.
-/// `kvec` must have length `4^k`.
-/// Equivalent to C++ `tax_kvec`.
-fn tax_kvec(seq: &[u8], k: usize, kvec: &mut [u8]) {
-    kvec.fill(0);
-    let klen = seq.len().saturating_sub(k - 1);
-    for i in 0..klen {
-        if let Some(km) = tax_kmer(&seq[i..], k) {
-            kvec[km] = 1;
-        }
-    }
-}
-
 /// Collect sorted k-mer indices for all valid k-mers in `seq`.
 /// Equivalent to C++ `tax_karray`.
 fn tax_karray(seq: &[u8], k: usize) -> Vec<usize> {
@@ -157,6 +144,77 @@ fn get_best_genus(
         }
     }
     (max_g, max_logp)
+}
+
+/// Genus-major table of `log P(kmer | genus)`, `ngenus × 4^k`: the
+/// classifier's model, as in R's `C_assign_taxonomy2`.
+fn build_log_table(refs: &[&[u8]], ref_to_genus: &[usize], ngenus: usize, k: usize) -> Vec<f32> {
+    let n_kmers = 1usize << (2 * k);
+    let nref = refs.len();
+    // genus_num_plus1[g] = number of refs in genus g, plus 1.
+    let mut genus_count = vec![1.0f32; ngenus]; // starts at 1 (the "+1")
+    for &g in ref_to_genus {
+        genus_count[g] += 1.0;
+    }
+
+    // lgk[g * n_kmers + km] starts as the number of genus-g references that
+    // contain km; kmer_prior[km] as the number of references that contain km.
+    // Each reference adds its distinct k-mers, not a scan of all 4^k slots
+    // (#396). Counts are integers below 2^24, so f32 sums are exact in any order.
+    let mut refs_by_genus: Vec<Vec<usize>> = vec![Vec::new(); ngenus];
+    for (i, &g) in ref_to_genus.iter().enumerate() {
+        refs_by_genus[g].push(i);
+    }
+    let mut lgk = vec![0.0f32; ngenus * n_kmers];
+    // `seen[km] == i + 1` marks km as already counted for reference i.
+    lgk.par_chunks_mut(n_kmers)
+        .zip(refs_by_genus.par_iter())
+        .for_each_init(
+            || vec![0u32; n_kmers],
+            |seen, (row, members)| {
+                for &i in members {
+                    let stamp = i as u32 + 1;
+                    let seq = refs[i];
+                    for w in 0..seq.len().saturating_sub(k - 1) {
+                        if let Some(km) = tax_kmer(&seq[w..], k)
+                            && seen[km] != stamp
+                        {
+                            seen[km] = stamp;
+                            row[km] += 1.0;
+                        }
+                    }
+                }
+            },
+        );
+    const COLS: usize = 4096;
+    let mut kmer_prior = vec![0.0f32; n_kmers];
+    kmer_prior
+        .par_chunks_mut(COLS)
+        .enumerate()
+        .for_each(|(c, prior)| {
+            let (lo, hi) = (c * COLS, c * COLS + prior.len());
+            for row in lgk.chunks(n_kmers) {
+                for (p, &n) in prior.iter_mut().zip(&row[lo..hi]) {
+                    *p += n;
+                }
+            }
+        });
+
+    // Finalise kmer prior.
+    for km in kmer_prior.iter_mut() {
+        *km = (*km + 0.5) / (1.0 + nref as f32);
+    }
+
+    // Convert counts to log probabilities: log((count + prior) / genus_num_plus1).
+    lgk.par_chunks_mut(n_kmers)
+        .zip(genus_count.par_iter())
+        .for_each(|(row, &denom)| {
+            for (v, &prior) in row.iter_mut().zip(&kmer_prior) {
+                *v = ((*v + prior) / denom).ln();
+            }
+        });
+
+    lgk
 }
 
 /// Classify a single query sequence (and optionally its reverse complement).
@@ -299,44 +357,7 @@ pub fn assign_taxonomy(
     let k = TAX_K;
     let n_kmers = 1usize << (2 * k);
 
-    // ---- Build genus k-mer counts (M_g + 1) and cross-genus kmer prior ----
-    // genus_num_plus1[g] = number of refs in genus g, plus 1.
-    let mut genus_count = vec![1.0f32; ngenus]; // starts at 1 (the "+1")
-    for &g in ref_to_genus {
-        genus_count[g] += 1.0;
-    }
-
-    // kmer_prior[km] = (number of genera in which km appears) + 0.5, / (1 + nref)
-    // lgk[g * n_kmers + km] starts as raw count of refs-in-genus-g that contain km.
-    let mut kmer_prior = vec![0.0f32; n_kmers];
-    let mut lgk = vec![0.0f32; ngenus * n_kmers];
-    let mut ref_kv = vec![0u8; n_kmers];
-
-    for (i, seq) in refs.iter().enumerate() {
-        tax_kvec(seq, k, &mut ref_kv);
-        let g = ref_to_genus[i];
-        let lgk_v = &mut lgk[g * n_kmers..(g + 1) * n_kmers];
-        for km in 0..n_kmers {
-            if ref_kv[km] != 0 {
-                lgk_v[km] += 1.0;
-                kmer_prior[km] += 1.0;
-            }
-        }
-    }
-
-    // Finalise kmer prior.
-    for km in kmer_prior.iter_mut().take(n_kmers) {
-        *km = (*km + 0.5) / (1.0 + nref as f32);
-    }
-
-    // Convert counts to log probabilities: log((count + prior) / genus_num_plus1).
-    for g in 0..ngenus {
-        let lgk_v = &mut lgk[g * n_kmers..(g + 1) * n_kmers];
-        let denom = genus_count[g];
-        for km in 0..n_kmers {
-            lgk_v[km] = ((lgk_v[km] + kmer_prior[km]) / denom).ln();
-        }
-    }
+    let lgk = build_log_table(refs, ref_to_genus, ngenus, k);
 
     if verbose {
         eprintln!("Finished processing reference fasta.");
@@ -722,6 +743,70 @@ mod tests {
         }
         let genus_tax: Vec<usize> = (0..4usize).flat_map(|g| [g / 2, g]).collect();
         (queries, refs, ref_to_genus, genus_tax)
+    }
+
+    /// The table as R's `C_assign_taxonomy2` builds it: a presence vector per
+    /// reference, then a scan of every k-mer slot.
+    fn naive_log_table(
+        refs: &[&[u8]],
+        ref_to_genus: &[usize],
+        ngenus: usize,
+        k: usize,
+    ) -> Vec<f32> {
+        let n_kmers = 1usize << (2 * k);
+        let mut genus_count = vec![1.0f32; ngenus];
+        for &g in ref_to_genus {
+            genus_count[g] += 1.0;
+        }
+        let mut prior = vec![0.0f32; n_kmers];
+        let mut lgk = vec![0.0f32; ngenus * n_kmers];
+        let mut kv = vec![0u8; n_kmers];
+        for (i, seq) in refs.iter().enumerate() {
+            kv.fill(0);
+            for w in 0..seq.len().saturating_sub(k - 1) {
+                if let Some(km) = tax_kmer(&seq[w..], k) {
+                    kv[km] = 1;
+                }
+            }
+            let g = ref_to_genus[i];
+            for km in 0..n_kmers {
+                if kv[km] != 0 {
+                    lgk[g * n_kmers + km] += 1.0;
+                    prior[km] += 1.0;
+                }
+            }
+        }
+        for p in prior.iter_mut() {
+            *p = (*p + 0.5) / (1.0 + refs.len() as f32);
+        }
+        for g in 0..ngenus {
+            for km in 0..n_kmers {
+                let v = &mut lgk[g * n_kmers + km];
+                *v = ((*v + prior[km]) / genus_count[g]).ln();
+            }
+        }
+        lgk
+    }
+
+    /// The deduplicating, parallel build must give R's table bit for bit (#396).
+    /// Repeated k-mers within a reference and an N are what the dedup and the
+    /// validity check have to get right.
+    #[test]
+    fn log_table_matches_full_scan() {
+        let (_, mut refs, ref_to_genus, _) = fixture();
+        let head = refs[0][..60].to_vec();
+        refs[0].extend_from_slice(&head);
+        refs[1][30] = b'N';
+        let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
+        let got = build_log_table(&refs, &ref_to_genus, 4, TAX_K);
+        let want = naive_log_table(&refs, &ref_to_genus, 4, TAX_K);
+        assert_eq!(got.len(), want.len());
+        let diff = got
+            .iter()
+            .zip(&want)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(diff, 0, "{diff} cells differ");
     }
 
     fn classify(
