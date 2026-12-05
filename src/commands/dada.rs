@@ -164,6 +164,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
                 &sample,
                 &file_basename(path),
                 identity.source_fastq,
+                None,
                 &raw_inputs,
                 &resolved.params,
                 &resolved.run,
@@ -245,6 +246,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
         &sample,
         &file_basename(input),
         identity.source_fastq,
+        None,
         &raw_inputs,
         &resolved.params,
         &resolved.run,
@@ -627,6 +629,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
             source_fastq: identities[s].source_fastq.take(),
             num_asvs: n_asvs,
             total_reads,
+            round1: None,
             asvs,
             stats: DadaStats {
                 nalign: result.nalign,
@@ -1151,6 +1154,10 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
             sample_name,
             &file_basename(&input[s]),
             source_fastqs[s].clone(),
+            Some(Round1Summary {
+                num_asvs: round1_asvs[s].len(),
+                total_reads: round1_asvs[s].iter().map(|(_, n)| n).sum(),
+            }),
             raws,
             &resolved.params,
             &resolved.run,
@@ -2059,6 +2066,13 @@ fn mark_priors(
     n
 }
 
+/// A `dada-pseudo` sample's round-1 result, counted as round 2's is.
+#[derive(Serialize, Clone, Copy)]
+struct Round1Summary {
+    num_asvs: usize,
+    total_reads: u32,
+}
+
 /// One sample's output JSON from `dada`, `dada-pooled` or `dada-pseudo`.
 #[derive(Serialize)]
 struct DadaOutput {
@@ -2070,6 +2084,9 @@ struct DadaOutput {
     source_fastq: Option<String>,
     num_asvs: usize,
     total_reads: u32,
+    /// `dada-pseudo` only: round 1's `num_asvs` and `total_reads`, before priors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    round1: Option<Round1Summary>,
     asvs: Vec<AsvEntry>,
     stats: DadaStats,
     params: DadaRunParams,
@@ -2606,6 +2623,7 @@ fn denoise_and_serialize(
     sample: &str,
     input_file: &str,
     source_fastq: Option<String>,
+    round1: Option<Round1Summary>,
     raw_inputs: &[dada::RawInput],
     params: &dada::DadaParams,
     run_params: &DadaRunParams,
@@ -2687,6 +2705,7 @@ fn denoise_and_serialize(
         source_fastq,
         num_asvs: asvs.len(),
         total_reads,
+        round1,
         asvs,
         stats: DadaStats {
             nalign: result.nalign,

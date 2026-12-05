@@ -111,6 +111,56 @@ fn dada_pseudo_matches_manual_recipe() {
     }
 }
 
+/// `dada-pseudo` records each sample's round-1 result as plain `dada` reports
+/// it, beside round 2's (#297). `--pseudo-prevalence 1` makes sam2F's extra
+/// ASV a prior for sam1F, so the two rounds differ there.
+#[test]
+fn dada_pseudo_records_round1() {
+    let dir = scratch("pseudo_round1");
+    let err = err_model();
+    let (s1, s2) = (fixture("sam1F.fastq.gz"), fixture("sam2F.fastq.gz"));
+    let read = |p: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let pseudo = dir.join("pseudo");
+    run(&[
+        "dada-pseudo",
+        s1.to_str().unwrap(),
+        s2.to_str().unwrap(),
+        "--error-model",
+        err.to_str().unwrap(),
+        "--pseudo-prevalence",
+        "1",
+        "--threads",
+        "1",
+        "--output-dir",
+        pseudo.to_str().unwrap(),
+    ]);
+    let plain = dir.join("plain");
+    run(&[
+        "dada",
+        s1.to_str().unwrap(),
+        s2.to_str().unwrap(),
+        "--error-model",
+        err.to_str().unwrap(),
+        "--threads",
+        "1",
+        "--output-dir",
+        plain.to_str().unwrap(),
+    ]);
+    let p1 = read(&pseudo.join("sam1F.json"));
+    assert_ne!(
+        p1["round1"]["total_reads"], p1["total_reads"],
+        "rounds must differ"
+    );
+    for sample in ["sam1F.json", "sam2F.json"] {
+        let (p, d) = (read(&pseudo.join(sample)), read(&plain.join(sample)));
+        let want = serde_json::json!({"num_asvs": d["num_asvs"], "total_reads": d["total_reads"]});
+        assert_eq!(p["round1"], want, "{sample}");
+        assert!(d.get("round1").is_none(), "plain dada must not emit round1");
+    }
+}
+
 /// `--reestimate-err-between-rounds` must be strictly opt-in: with the flag off,
 /// output is unchanged, and with it on the run records that its round 2 did not
 /// use the supplied error model.

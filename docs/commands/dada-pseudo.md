@@ -89,6 +89,11 @@ so the cache is pure overhead except in narrow cases.
 [`dada-pooled`](dada-pooled.md#output). ASV records carry
 [lineage fields](dada.md#output), with cluster ids per sample.
 
+The output is round 2's. Each sample also records round 1, before priors, as
+`round1: {num_asvs, total_reads}`, counted the same way as the top-level
+`num_asvs` and `total_reads`. The difference is what the priors changed for
+that sample ([#297](https://github.com/HPCBio/dada2-rs/issues/297)).
+
 **`--compress-level`** (default 5) — gzip level for `.gz` output, 1 (fastest)
 to 9 (smallest). See [compressed output](index.md#compressed-output).
 
