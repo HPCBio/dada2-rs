@@ -120,7 +120,12 @@ def _load_one_json(path, acc, per_sample=False, samples=None):
                 _accumulate(acc, key_of(smp, s), a.get("abundance", 0), a.get("birth_type"))
         return "dada"
 
-    if tag in ("make-sequence-table", "remove-bimera-denovo"):
+    if tag in (
+        "make-sequence-table",
+        "remove-bimera-denovo",
+        "merge-sequence-tables",
+        "collapse-no-mismatch",
+    ):
         # Both use the seqtab schema (sequences[] + samples[] x counts[][]);
         # remove-bimera-denovo is the chimera-filtered final table.
         seqs = d.get("sequences", [])

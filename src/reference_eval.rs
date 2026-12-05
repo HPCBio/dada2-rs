@@ -185,7 +185,7 @@ fn load_survivors(path: &std::path::Path) -> io::Result<std::collections::HashSe
         struct SeqTable {
             sequences: Vec<String>,
         }
-        let t: SeqTable = read_tagged_json(path, &["make-sequence-table", "remove-bimera-denovo"])?;
+        let t: SeqTable = read_tagged_json(path, crate::sequence_table::SEQTAB_COMMANDS)?;
         t.sequences
     } else {
         read_fasta_records(path)?

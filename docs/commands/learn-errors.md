@@ -18,6 +18,7 @@ Output is a JSON object with three flat 16 × nq matrices:
 | `trans` | accumulated transition counts |
 | `err_in` | error rates used in the final DADA run |
 | `err_out` | error rates estimated from `trans` |
+| `input_quality` | the quality-score check below: detected levels, `is_binned`, warnings issued |
 
 `dada` consumes `err_out` by default.
 
@@ -102,6 +103,29 @@ model](../walkthroughs/external-error-models.md).
 Use `binned-qual` on NovaSeq/NextSeq-style data where Phred scores are collapsed
 to a handful of levels — `summary --report` will tell you whether that is the
 case. See [Binned quality scores](../findings/binned-quality.md).
+
+!!! warning "A built-in errfun that does not fit the input warns"
+    Before learning, the input's quality scores are checked against
+    `--errfun` ([#98](https://github.com/HPCBio/dada2-rs/issues/98)):
+
+    | Warning key | Fires when |
+    |---|---|
+    | `binned-input` | input is binned and `--errfun` is `loess` or `pacbio` |
+    | `pacbio-no-q93` | `--errfun pacbio` and the highest quality is not Q93, so the plain LOESS fallback is used (R's `PacBioErrfun` says this too) |
+    | `unbinned-input` | `--errfun binned-qual` and the input is not binned |
+
+    These are warnings, not errors: the model is still fitted, so a mismatch
+    can be run on purpose. `external` and `noqual` are never warned about.
+    The keys issued are recorded under `input_quality.warnings`.
+
+    Binned detection reads only single-read uniques, whose quality sum is the
+    raw read's quality vector; multi-read uniques are averaged and smear
+    between bins. It applies `summary`'s rule (2–8 distinct values), so the two
+    agree. With no single-read uniques, `is_binned` is `null` and nothing is
+    judged. On binned Illumina the mismatch changes the final table
+    ([NovaSeq](../findings/binned-quality-illumina-novaseq.md)); on PacBio HiFi
+    chimera removal hides it
+    ([PacBio](../findings/binned-quality-error-model.md)).
 
 **`--pseudocount`** (default 1.0) — added to each transition total. Only used
 with `--errfun noqual`.

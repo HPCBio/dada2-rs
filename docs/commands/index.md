@@ -82,6 +82,8 @@ that are archived or shared.
 
 - [`merge-pairs`](merge-pairs.md) — merge denoised read pairs
 - [`make-sequence-table`](make-sequence-table.md) — sample x sequence table
+- [`merge-sequence-tables`](merge-sequence-tables.md) — combine tables from separate runs
+- [`collapse-no-mismatch`](collapse-no-mismatch.md) — collapse length and shift variants
 - [`remove-bimera-denovo`](remove-bimera-denovo.md) — bimera removal
 - [`chimera-diagnostics`](chimera-diagnostics.md) — trimera screen
 

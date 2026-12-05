@@ -256,8 +256,8 @@ bins, the same fitting error would land where the reads actually are.
    counter-example**: on [NovaSeq 6000](binned-quality-illumina-novaseq.md) the
    same class of mismatch changes the final table's composition and abundance
    (Jaccard 0.706, 22% shared-ASV L1) while leaving ASV counts nearly intact — so it would
-   pass an ASV-count check and still be wrong. A warning belongs in
-   the tool — tracked in [#98], with the detection available exactly from
+   pass an ASV-count check and still be wrong. `learn-errors` now warns
+   on both the mismatch and the fallback ([#98]), detecting binning exactly from
    `count == 1` uniques, whose `qual_sum` is the raw unaveraged quality vector.
 5. **A community report that `binned-qual` inflates ASV counts is not reproduced
    here** — binning fixed reads either cut ASVs 4× (SequelIIe) or left them within
