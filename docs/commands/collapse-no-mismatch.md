@@ -43,8 +43,14 @@ overlap of some `k` bases, scoring `5k`:
   the highest score any alignment can reach;
 - a pair whose longest perfect end overlap `k` is shorter than the required
   overlap never qualifies (`--flag-only`);
-- a pair where some gapless placement already scores more than `5k` never
-  qualifies, because the aligner returns a higher-scoring alignment.
+- a pair where some other alignment already scores more than `5k` never
+  qualifies, because the aligner returns a higher-scoring alignment. Two
+  cheap alignments are scored: gapless placements, and a greedy walk that
+  follows matches and steps over a mismatch or an indel of up to 32 bases
+  where the next 8 bases agree again. The walk is the one that holds up on
+  long sequences, where most related pairs differ by indels; it is tried only
+  when both sequences are at least 500 bases, since below that the full
+  alignment costs less.
 
 On a synthetic 1,450 bp table of 599 ASVs, these took `--flag-only` from
 224 s to 0.12 s with identical output.
@@ -55,8 +61,9 @@ query's prefix, and their prefixes, looked up with each of the query's
 windows. Sequences shorter than `--min-overlap` are scanned directly.
 Candidates are tried in kept order, so the first match is R's. On a NovaSeq
 16S table of 26,749 ASVs (one thread) this took collapsing from 444 s to 24 s
-with identical output; long PacBio sequences gain less, because the
-alignments of the remaining candidates dominate.
+with identical output. On full-length PacBio 16S, where most candidates
+differ by indels, the greedy walk took the 95-sample table (2,792 ASVs) from
+207 s to 35 s on one thread, also with identical output.
 
 ## Input
 

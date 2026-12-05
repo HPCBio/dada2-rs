@@ -75,6 +75,75 @@ fn diagonal_score(q: &[u8], r: &[u8], d: isize) -> i64 {
         .sum()
 }
 
+/// Bases that must match after a candidate edit for [`walk_score`] to take it.
+const RESYNC: usize = 8;
+/// Longest indel [`walk_score`] looks for.
+const MAX_INDEL: usize = 32;
+/// Shortest pair length for which [`walk_score`] is tried: below it, the
+/// full alignment is cheaper than a walk that fails.
+const WALK_MIN_LEN: usize = 500;
+
+/// Do `a[i..]` and `b[j..]` agree on their next `RESYNC` bases (fewer at an
+/// end, but at least one)?
+fn in_sync(a: &[u8], i: usize, b: &[u8], j: usize) -> bool {
+    let n = RESYNC
+        .min(a.len().saturating_sub(i))
+        .min(b.len().saturating_sub(j));
+    n > 0 && a[i] == b[j] && a[i..i + n] == b[j..j + n]
+}
+
+/// Score of a greedy ends-free alignment that starts with `q[i]` against
+/// `r[i + d]` and follows matches, stepping over a mismatch or indel where
+/// the bases after it agree again (#395). Each step is a real alignment
+/// column, so the total is the score of a valid alignment: a lower bound on
+/// the optimum that, unlike [`diagonal_score`], survives indels. Every gap is
+/// charged as internal, which only lowers the total.
+fn walk_score(q: &[u8], r: &[u8], d: isize) -> i64 {
+    let (mut i, mut j) = if d >= 0 {
+        (0, d as usize)
+    } else {
+        ((-d) as usize, 0)
+    };
+    let (m, x, g) = (MATCH as i64, MISMATCH as i64, GAP_P as i64);
+    let mut score = 0i64;
+    while i < q.len() && j < r.len() {
+        if q[i] == r[j] {
+            score += m;
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if in_sync(q, i + 1, r, j + 1) {
+            score += x;
+            i += 1;
+            j += 1;
+            continue;
+        }
+        let indel = (1..=MAX_INDEL).find_map(|n| {
+            if in_sync(q, i, r, j + n) {
+                Some((0, n))
+            } else if in_sync(q, i + n, r, j) {
+                Some((n, 0))
+            } else {
+                None
+            }
+        });
+        match indel {
+            Some((di, dj)) => {
+                score += g * (di + dj) as i64;
+                i += di;
+                j += dj;
+            }
+            None => {
+                score += x;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    score
+}
+
 /// Does R's ends-free alignment of `q` against `r` have no mismatches and no
 /// internal indels? Returns the shift if so. `min_overlap` discards shifts
 /// with fewer aligned bases (`isShiftedPair`; 1 when collapsing).
@@ -82,8 +151,9 @@ fn diagonal_score(q: &[u8], r: &[u8], d: isize) -> i64 {
 /// Exact shortcuts skip the alignment; derivations in
 /// `docs/commands/collapse-no-mismatch.md`. Containment is sufficient. A
 /// qualifying alignment is a gapless perfect overlap of some `k` bases scoring
-/// `MATCH * k`, so it needs `k >= min_overlap`, and it cannot be optimal when a
-/// gapless placement already scores more than `MATCH * k`.
+/// `MATCH * k`, so it needs `k >= min_overlap`, and it cannot be optimal when
+/// some other alignment (a gapless placement or a greedy walk) already scores
+/// more than `MATCH * k`.
 fn shift_alignment(
     q: &[u8],
     r: &[u8],
@@ -124,12 +194,16 @@ fn shift_alignment(
     if let Some(p) = find(q, &r[..SEED.min(r.len())]) {
         offsets.push(-(p as isize));
     }
-    let bound = offsets
+    let shift_score = MATCH as i64 * kmax as i64;
+    // The walk is the stronger bound on indel-bearing pairs (#395), but costs
+    // more, so every diagonal is tried first and short pairs go straight to
+    // the aligner.
+    if offsets
         .iter()
-        .map(|&d| diagonal_score(q, r, d))
-        .max()
-        .unwrap_or(0);
-    if bound > MATCH as i64 * kmax as i64 {
+        .any(|&d| diagonal_score(q, r, d) > shift_score)
+        || (q.len().min(r.len()) >= WALK_MIN_LEN
+            && offsets.iter().any(|&d| walk_score(q, r, d) > shift_score))
+    {
         return None;
     }
 
@@ -607,6 +681,123 @@ mod tests {
             n_shift > 1000 && n_shift < n_aligned - 1000,
             "{n_shift}/{n_aligned}"
         );
+    }
+
+    /// Score of an alignment under the collapse scoring, end gaps free.
+    fn alignment_score(al0: &[u8], al1: &[u8]) -> i64 {
+        let gap = |i: usize| al0[i] == b'-' || al1[i] == b'-';
+        let lead = (0..al0.len()).take_while(|&i| gap(i)).count();
+        let trail = (lead..al0.len()).rev().take_while(|&i| gap(i)).count();
+        (lead..al0.len() - trail)
+            .map(|i| match (al0[i], al1[i]) {
+                (b'-', _) | (_, b'-') => GAP_P as i64,
+                (a, b) if a == b => MATCH as i64,
+                _ => MISMATCH as i64,
+            })
+            .sum()
+    }
+
+    /// Long pairs related the way full-length 16S ASVs are: a shared start,
+    /// then indels (often just past the prescreen prefix) and substitutions,
+    /// or a clean truncation or shift that must still collapse (#395).
+    fn indel_pair(rng: &mut rand::rngs::SmallRng) -> (Vec<u8>, Vec<u8>) {
+        use rand::Rng;
+        let base = |rng: &mut rand::rngs::SmallRng, n: usize| -> Vec<u8> {
+            (0..n).map(|_| b"ACGT"[rng.gen_range(0..4)]).collect()
+        };
+        let len = rng.gen_range(450..700);
+        let parent = base(rng, len);
+        let mut child = parent.clone();
+        match rng.gen_range(0..4) {
+            0 => {
+                // Truncate and shift only: a real shift.
+                let a = rng.gen_range(0..len / 4);
+                if rng.gen_bool(0.5) {
+                    child = parent[a..rng.gen_range(3 * len / 4..len)].to_vec();
+                } else {
+                    child = parent[a..].to_vec();
+                    let ext = rng.gen_range(1..10);
+                    child.extend(base(rng, ext));
+                }
+            }
+            _ => {
+                for _ in 0..rng.gen_range(1..6) {
+                    let at = if rng.gen_bool(0.4) {
+                        rng.gen_range(18..26)
+                    } else {
+                        rng.gen_range(1..child.len() - 1)
+                    };
+                    let n = rng.gen_range(1..8);
+                    let ins = base(rng, n);
+                    match rng.gen_range(0..3) {
+                        0 => child.splice(at..at, ins).for_each(drop),
+                        1 => child
+                            .drain(at..(at + n).min(child.len() - 1))
+                            .for_each(drop),
+                        _ => {
+                            child[at] = b"ACGT"[(rng.gen_range(1..4)
+                                + b"ACGT".iter().position(|&c| c == child[at]).unwrap())
+                                % 4]
+                        }
+                    }
+                }
+            }
+        }
+        (child, parent)
+    }
+
+    /// The walk must never score above the optimum: it is only a bound if
+    /// every path it takes is a real alignment. It must also be what rejects
+    /// indel-bearing pairs that the diagonal bound lets through.
+    #[test]
+    fn walk_is_a_lower_bound_that_survives_indels() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(395);
+        let mut buf = AlignBuffers::new();
+        let (mut tight, mut walk_only) = (0, 0);
+        for _ in 0..1500 {
+            let (q, r) = indel_pair(&mut rng);
+            align_endsfree_with_buf(&intstr(&q), &intstr(&r), 5, -4, -8, -1, &mut buf);
+            let best = alignment_score(&buf.al0, &buf.al1);
+            let offsets = [0, r.len() as isize - q.len() as isize, 3, -3];
+            let mut top = i64::MIN;
+            for d in offsets {
+                let w = walk_score(&q, &r, d);
+                assert!(w <= best, "walk {w} > optimum {best} at d={d}");
+                top = top.max(w);
+            }
+            tight += (top == best) as usize;
+            let kmax = longest_end_overlap(&q, &r) as i64;
+            let diag = diagonal_score(&q, &r, 0);
+            walk_only += (walk_score(&q, &r, 0) > 5 * kmax && diag <= 5 * kmax) as usize;
+        }
+        // The instrument must be able to fail: the walk often reaches the
+        // optimum, and it rejects pairs the diagonal bound cannot.
+        assert!(tight > 750, "{tight}");
+        assert!(walk_only > 500, "{walk_only}");
+    }
+
+    /// As `shortcuts_never_change_the_answer`, on long indel-bearing pairs.
+    #[test]
+    fn shortcuts_never_change_the_answer_with_indels() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(3950);
+        let mut buf = AlignBuffers::new();
+        let (mut n_shift, mut n) = (0, 0);
+        for _ in 0..800 {
+            let (q, r) = indel_pair(&mut rng);
+            if q == r {
+                continue;
+            }
+            for aligner in [Aligner::Vectorized, Aligner::Scalar] {
+                let fast = shift_alignment(&q, &r, 1, aligner, &mut buf);
+                let slow = aligned_shift(&q, &r, aligner, &mut buf);
+                assert_eq!(fast, slow);
+                n_shift += fast.is_some() as usize;
+                n += 1;
+            }
+        }
+        assert!(n_shift > 200 && n_shift < n - 200, "{n_shift}/{n}");
     }
 
     /// The index must return exactly the kept sequences the scan passes, in
