@@ -60,6 +60,7 @@ const KNOWN: &[&str] = &[
     "DADA2RS_BENCH_THREADS",
     "DADA2RS_MINIMIZER_INDEX",
     "DADA2RS_GAPLESS_X86",
+    "DADA2RS_FORCE_SCALAR",
     "DADA2RS_TRACE_RAW",
     "DADA2RS_SIMD",
     "DADA2RS_KMER_BOUND",
@@ -328,6 +329,11 @@ pub fn report() -> Vec<String> {
             label: "gapless x86 compat",
             value: on_off(crate::nwalign::gapless_x86_compat()),
             default: !crate::nwalign::gapless_x86_compat(),
+        },
+        Resolved {
+            label: "force scalar",
+            value: on_off(crate::nwalign::force_scalar()),
+            default: !crate::nwalign::force_scalar(),
         },
         Resolved {
             label: "par grain",

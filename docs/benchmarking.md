@@ -471,6 +471,7 @@ environment variable, rather than from two builds:
 | `DADA2RS_DENSE_STORE=1` | restores compare's full path (an nraw-long result vector stored serially), disabling the #355 chunked map; output is identical either way |
 | `DADA2RS_KMER_BOUND=0` | turns off the bitmap bound in front of the k-mer screen ([#295](https://github.com/HPCBio/dada2-rs/issues/295)); output is identical either way |
 | `DADA2RS_SIMD=baseline` | forces the baseline (SSE2) builds of the NW kernels on an x86-64 host with AVX2 ([#336](https://github.com/HPCBio/dada2-rs/issues/336)) |
+| `DADA2RS_FORCE_SCALAR=1` | sends every NW alignment down the scalar i32 path that reads over 3500 bp take, to time it on any data ([#21](https://github.com/HPCBio/dada2-rs/issues/21)); output is identical either way |
 
 ```sh
 dada2-rs dada-pooled ... --verbose                            # optimised
