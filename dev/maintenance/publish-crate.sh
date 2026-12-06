@@ -81,9 +81,10 @@ s = re.sub(r'(?m)^rmath-ppois\s*=\s*\[.*\]\s*\n', '', s)
 if s == after_wfa:
     sys.exit("ERROR: expected the rmath-ppois feature line was not found; "
              "manifest layout may have changed — update publish-crate.sh.")
-# `/examples` is excluded from the package, so cargo's example auto-discovery
-# would warn once per example. The published crate ships no examples.
-s = re.sub(r'(?m)^(\[package\]\n)', r'\1autoexamples = false\n', s, count=1)
+# `/examples` and `/tests` are excluded from the package, so cargo's target
+# auto-discovery would warn once per example and test. The published crate
+# ships neither; tests run from a source checkout.
+s = re.sub(r'(?m)^(\[package\]\n)', r'\1autoexamples = false\nautotests = false\n', s, count=1)
 open(path, "w").write(s)
 PY
 

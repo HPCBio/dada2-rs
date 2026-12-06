@@ -90,7 +90,8 @@ minor versions may carry breaking changes).
 - Each GitHub Release carries the crates.io crate as `dada2-rs-X.Y.Z.tar.gz`
   (#330): the Needleman-Wunsch-only source, without the WFA git dependency
   that the tag's own source archive still has. Bioconda builds from it, so its
-  bot can open version bumps on its own.
+  bot can open version bumps on its own. The crate no longer ships `tests/`,
+  which held two thirds of it: 1.3 MiB compressed in 0.5.0, now 0.5 MiB.
 
 ### Changed
 
