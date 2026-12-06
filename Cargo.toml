@@ -33,6 +33,8 @@ exclude = [
     "/AGENTS.md",
     "/CLAUDE.md",
     "/Cross.toml",
+    # 1 MB of fixtures, two thirds of the crate; tests run from a checkout.
+    "/tests",
 ]
 
 [dependencies]

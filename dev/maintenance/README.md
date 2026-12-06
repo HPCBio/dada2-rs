@@ -7,7 +7,7 @@ build-config guards. Nothing here is part of a user's analysis.
 |---|---|
 | `clippy-x86.sh` | runs clippy for an x86-64 target from an arm64 host, so the `cfg(target_arch = "x86_64")` AVX2 kernel entries get linted locally (#336); `just clippy-x86` |
 | `check-build-sync.sh` | fails if `justfile` recipes and `Makefile` targets have drifted apart; runs in CI and from `.githooks/pre-commit` |
-| `publish-crate.sh` | publishes an NW-only crate to crates.io, temporarily stripping the `wfa` git dependency that crates.io rejects (issue #63) |
+| `publish-crate.sh` | publishes an NW-only crate to crates.io, temporarily stripping the `wfa` git dependency that crates.io rejects (issue #63); `--package-only` writes the same crate without uploading it, which `release.yml` attaches for Bioconda (#330) |
 
 Each `cd`s to the repository root, so they can be invoked from anywhere; prefer
 `just check-build-sync` / `just clippy-x86` / `just publish-crate` (or the `make`
@@ -36,11 +36,22 @@ yanked but never replaced, so everything a user reads must be right before step
    last release; growth usually means a new directory needs an `exclude`.
 4. **Tag:** after the PR merges and CI passes on the merge commit,
    `git tag -a vX.Y.Z <merge-sha> -m vX.Y.Z` and push it. The tag runs
-   `release.yml` (binaries) and `docker.yml` (images); confirm both pass and the
-   GitHub Release has its tarballs.
-5. **Publish:** `just publish-crate` (needs `cargo login`), then check the
-   crates.io page renders the README.
-6. **Bioconda:** open the version-bump PR by hand (see below).
+   `release.yml` (binaries, and the source crate as `dada2-rs-X.Y.Z.tar.gz`)
+   and `docker.yml` (images); confirm both pass and the GitHub Release has its
+   tarballs. `release.yml` fails if the tag and `Cargo.toml` versions differ.
+5. **Publish** from the tag: `git checkout vX.Y.Z`, then `just publish-crate`
+   (needs `cargo login`). Check the crates.io page renders the README, and that
+   crates.io serves the same file as the release asset:
+
+   ```sh
+   gh release download vX.Y.Z -p 'dada2-rs-X.Y.Z.tar.gz.sha256' -O -
+   curl -s https://crates.io/api/v1/crates/dada2-rs/X.Y.Z | jq -r .version.checksum
+   ```
+
+   The crate records the commit it was packaged from, so publishing from any
+   other commit makes the two differ. The Bioconda build still works then, but
+   from a crate that is not the published one.
+6. **Bioconda:** review the bot's version-bump PR (see below).
 7. **Reopen:** add an empty `## [Unreleased]` section and its
    `compare/vX.Y.Z...HEAD` link to `CHANGELOG.md` on `main`, so new entries do
    not land in the released section (v0.2.0 was tagged without this). In the
@@ -53,25 +64,41 @@ yanked but never replaced, so everything a user reads must be right before step
 ## Bioconda version bump
 
 The recipe is `recipes/dada2-rs/` in
-[bioconda-recipes](https://github.com/bioconda/bioconda-recipes) (#325), built
-from the crates.io tarball. Bioconda's autobump bot has no crates.io support,
-so it never sees a new release and nothing opens on our side; every bump is a
-manual PR until #330 moves the source to a GitHub Release asset. Bump PRs the
-bot does open @mention the `recipe-maintainers` listed in `meta.yaml`.
+[bioconda-recipes](https://github.com/bioconda/bioconda-recipes) (#325). Its
+source is the `dada2-rs-X.Y.Z.tar.gz` that `release.yml` attaches to each GitHub
+Release: the crates.io crate, renamed, since a `.crate` is a gzipped tarball
+already (#330). Bioconda's autobump bot follows GitHub Release assets, but has
+no crates.io support. It opens the bump PR on its own and @mentions the
+`recipe-maintainers` listed in `meta.yaml`. Check that the PR's CI passes on
+linux-64, linux-aarch64 and osx-arm64; the test asserts the exact `--version`
+string.
+
+The 0.5.0 recipe still sources `static.crates.io`, so the bot cannot see 0.6.0.
+**That bump is by hand**, and moves the recipe over:
 
 1. In a clone of the `HPCBio/bioconda-recipes` fork, sync `master` with
-   upstream and branch (`bump-dada2-rs-X.Y.Z`).
-2. In `recipes/dada2-rs/meta.yaml`, set `version` and `sha256`, and reset
-   `build: number` to 0. The sha256 is the `checksum` field of
-   `https://crates.io/api/v1/crates/dada2-rs/X.Y.Z`.
-3. **First bump after 0.5.0 only:** delete `build-tags-new-build-dir.patch`,
-   `patch` from the build requirements, and the `patch -p1` line in
-   `build.sh`. The 0.5.0 crate predates that fix (PR #329).
+   upstream and branch (`bump-dada2-rs-0.6.0`).
+2. In `recipes/dada2-rs/meta.yaml`, set `version`, reset `build: number` to 0,
+   and replace `source` (and the comment above it, which describes `.crate`
+   unpacking):
+
+   ```yaml
+   source:
+     url: https://github.com/HPCBio/dada2-rs/releases/download/v{{ version }}/{{ name }}-{{ version }}.tar.gz
+     sha256: <first field of dada2-rs-0.6.0.tar.gz.sha256 on the release>
+   ```
+
+3. In `build.sh`, delete the `tar -xzf … --strip-components=1` and `rm -f …`
+   lines: conda-build unpacks a `.tar.gz` itself and drops its single top
+   directory. Delete the `patch -p1` line too, with
+   `build-tags-new-build-dir.patch` and `patch` in the build requirements; the
+   0.5.0 crate predates that fix (PR #329).
 4. `bioconda-utils lint --packages dada2-rs` from the clone's root. To install
    it: `conda create -n bioconda -c conda-forge -c bioconda bioconda-utils`.
-5. Push and open the PR. Bioconda's CI builds linux-64, linux-aarch64 and
-   osx-arm64; the test asserts the exact `--version` string, so a wrong
-   version or a leftover patch fails there.
+5. Push and open the PR.
+
+From 0.6.1 on, the bot opens the PR. If it has not appeared a day after the
+release, the same steps by hand (version and sha256 only) still work.
 
 ## Why this is not in `scripts/`
 
