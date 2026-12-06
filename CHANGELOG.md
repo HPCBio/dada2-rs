@@ -87,6 +87,10 @@ minor versions may carry breaking changes).
   `--indel-opportunities` table. `learn-errors --indel-fit-cmd` (Experimental)
   hands the fit to a command, and `examples/external_indel_fit/indel_gam.R`
   fits penalised GAMs with mgcv.
+- Each GitHub Release carries the crates.io crate as `dada2-rs-X.Y.Z.tar.gz`
+  (#330): the Needleman-Wunsch-only source, without the WFA git dependency
+  that the tag's own source archive still has. Bioconda builds from it, so its
+  bot can open version bumps on its own.
 
 ### Changed
 

@@ -118,9 +118,46 @@ jobs:
             dada2-rs-*.tar.gz
             dada2-rs-*.tar.gz.sha256
 
+  # The crates.io crate, attached as dada2-rs-X.Y.Z.tar.gz: Bioconda's recipe
+  # sources it, so its autobump bot sees each release (#330). A .crate is a
+  # gzipped tarball already. publish-crate.sh strips the WFA git dependency
+  # and rmath-ppois as for crates.io, and packaging is reproducible, so this
+  # is the same file crates.io serves; the tag's own source archive still
+  # carries the git dependency.
+  source:
+    name: Package source crate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          MANIFEST_VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [ "${MANIFEST_VERSION}" != "${VERSION}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} but Cargo.toml version is ${MANIFEST_VERSION}"
+            exit 1
+          fi
+          ./dev/maintenance/publish-crate.sh --package-only --no-verify
+          cp "target/package/dada2-rs-${VERSION}.crate" "dada2-rs-${VERSION}.tar.gz"
+          sha256sum "dada2-rs-${VERSION}.tar.gz" > "dada2-rs-${VERSION}.tar.gz.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dada2-rs-source
+          path: |
+            dada2-rs-*.tar.gz
+            dada2-rs-*.tar.gz.sha256
+
   release:
     name: Publish release
-    needs: build
+    needs: [build, source]
     runs-on: ubuntu-latest
     permissions:
       contents: write

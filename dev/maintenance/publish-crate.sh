@@ -9,14 +9,27 @@
 # (`cargo build --features wfa`).
 #
 # Usage:
-#   dev/maintenance/publish-crate.sh --dry-run     # verify packaging without uploading
-#   dev/maintenance/publish-crate.sh               # real publish (needs `cargo login`)
+#   dev/maintenance/publish-crate.sh --dry-run       # verify packaging without uploading
+#   dev/maintenance/publish-crate.sh                 # real publish (needs `cargo login`)
+#   dev/maintenance/publish-crate.sh --package-only  # write target/package/dada2-rs-X.Y.Z.crate
 #
-# Any extra arguments are passed straight through to `cargo publish`.
+# `--package-only` must come first; it runs `cargo package` instead of
+# `cargo publish`. `release.yml` uses it to attach the crate to the GitHub
+# Release as the Bioconda source (#330). Packaging is reproducible, so that asset
+# is byte-identical to the crate crates.io serves.
+#
+# Any other arguments are passed straight through to `cargo publish` (or
+# `cargo package`).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 MANIFEST="Cargo.toml"
+
+CARGO_CMD=publish
+if [ "${1:-}" = "--package-only" ]; then
+    CARGO_CMD=package
+    shift
+fi
 
 # Between releases Cargo.toml carries the next version as `X.Y.Z-dev`; only the
 # release PR's bump to bare `X.Y.Z` is publishable.
@@ -74,7 +87,7 @@ s = re.sub(r'(?m)^(\[package\]\n)', r'\1autoexamples = false\n', s, count=1)
 open(path, "w").write(s)
 PY
 
-echo "==> cargo publish --allow-dirty $*"
+echo "==> cargo $CARGO_CMD --allow-dirty $*"
 # --allow-dirty because we have just edited Cargo.toml in place (and callers may
 # publish with other working-tree changes present).
-cargo publish --allow-dirty "$@"
+cargo "$CARGO_CMD" --allow-dirty "$@"
