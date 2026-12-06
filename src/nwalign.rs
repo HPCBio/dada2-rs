@@ -2048,7 +2048,9 @@ pub fn backend_repr(p: &AlignParams) -> String {
         EndModel::Free3p => format!("{backend}; end model: free-3p (experimental)"),
         EndModel::Global => format!("{backend}; end model: global (experimental)"),
     };
-    if p.batch_align {
+    // Batching only reaches pairs the vectorized kernel takes; with none, the
+    // flag is inert and the run is per-pair.
+    if p.batch_align && vectorized_params(p) {
         format!("{backend}; batched alignment")
     } else {
         format!("{backend}; per-pair alignment")
@@ -2496,13 +2498,19 @@ fn take_gapless(raw1: &Raw, raw2: &Raw, p: &AlignParams, buf: &mut AlignBuffers)
 /// Whether a non-gapless pair would be aligned by [`align_vectorized_with_buf`]
 /// in [`raw_align_dp_routed`]; must mirror that dispatch exactly.
 fn vectorized_route(raw1: &Raw, raw2: &Raw, p: &AlignParams) -> bool {
+    let too_long = raw1.len() > VECTORIZED_MAX_LEN || raw2.len() > VECTORIZED_MAX_LEN;
+    vectorized_params(p) && !too_long
+}
+
+/// The part of [`vectorized_route`] that depends only on `p`: whether any pair
+/// can reach the vectorized (and so the batched) kernel.
+fn vectorized_params(p: &AlignParams) -> bool {
     let use_homo = p.homo_gap_p != p.gap_p && p.homo_gap_p <= 0;
     #[cfg(feature = "wfa")]
     let wfa = p.backend == AlignBackend::Wfa2 || *USE_WFA_BACKEND;
     #[cfg(not(feature = "wfa"))]
     let wfa = p.backend == AlignBackend::Wfa2;
-    let too_long = raw1.len() > VECTORIZED_MAX_LEN || raw2.len() > VECTORIZED_MAX_LEN;
-    !wfa && !use_homo && p.gap_open_p == 0 && p.vectorized && !too_long
+    !wfa && !use_homo && p.gap_open_p == 0 && p.vectorized
 }
 
 /// Scoring for the vectorized kernel under `p`'s end model.
@@ -4965,6 +4973,49 @@ mod tests {
         crate::kmers::raw_assign_kmers(&mut r3, 5);
         assert!(pair_is_gapless_with(&r1, &r3, 5, &mut scratch, false));
         assert!(pair_is_gapless_with(&r1, &r3, 5, &mut scratch, true));
+    }
+
+    /// `backend_repr` names batching only when some pair can reach the batch
+    /// kernel: forcing the scalar path (#21) or affine gaps leaves it per-pair.
+    #[test]
+    fn backend_repr_batch_label_follows_router() {
+        let base = AlignParams {
+            backend: AlignBackend::Nw,
+            end_model: EndModel::EndsFree,
+            wfa_max_edits: 0,
+            match_score: 5,
+            mismatch: -4,
+            gap_p: -8,
+            gap_open_p: 0,
+            homo_gap_p: -8,
+            use_kmers: true,
+            kdist_cutoff: 0.42,
+            screen_backend: ScreenBackend::Kmer,
+            minimizer_k: crate::minimizers::MINIMIZER_K,
+            minimizer_w: crate::minimizers::MINIMIZER_W,
+            screen_audit: false,
+            kmer_size: 5,
+            band: 16,
+            vectorized: true,
+            gapless: true,
+            batch_align: true,
+        };
+        assert!(backend_repr(&base).ends_with("; batched alignment"));
+        let scalar = AlignParams {
+            vectorized: false,
+            ..base
+        };
+        assert!(backend_repr(&scalar).ends_with("; per-pair alignment"));
+        let affine = AlignParams {
+            gap_open_p: -10,
+            ..base
+        };
+        assert!(backend_repr(&affine).ends_with("; per-pair alignment"));
+        let off = AlignParams {
+            batch_align: false,
+            ..base
+        };
+        assert!(backend_repr(&off).ends_with("; per-pair alignment"));
     }
 }
 
