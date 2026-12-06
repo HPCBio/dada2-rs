@@ -611,7 +611,7 @@ fn resolve_learn_params(
         minimizer_w: minimizer_w.unwrap_or(minimizers::MINIMIZER_W),
         screen_audit,
         band,
-        vectorized: true,
+        vectorized: !nwalign::force_scalar(),
         gapless: true,
         batch_align: batch_align.unwrap_or(true),
     };

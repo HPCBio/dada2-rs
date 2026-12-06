@@ -2859,6 +2859,10 @@ mod batch_align_tests {
     }
 
     fn params(batch_align: bool) -> AlignParams {
+        params_with(batch_align, true)
+    }
+
+    fn params_with(batch_align: bool, vectorized: bool) -> AlignParams {
         AlignParams {
             backend: AlignBackend::Nw,
             end_model: EndModel::EndsFree,
@@ -2876,7 +2880,7 @@ mod batch_align_tests {
             screen_audit: false,
             kmer_size: K,
             band: 16,
-            vectorized: true,
+            vectorized,
             gapless: true,
             batch_align,
         }
@@ -2969,5 +2973,57 @@ mod batch_align_tests {
                 assert!(a.clusters[0].comp.len() > 30, "{tag}: too few comps stored");
             }
         }
+    }
+
+    /// `DADA2RS_FORCE_SCALAR` (#21) routes every pair to the scalar kernel, and
+    /// must leave `B` exactly as the vectorized kernel does, batched or not.
+    #[test]
+    fn forced_scalar_matches_vectorized() {
+        let raws = pool();
+        let mut buf = AlignBuffers::new();
+        // Guard against a vacuous pass: with the vectorized kernel off, the
+        // batch path must defer nothing, i.e. every pair took the scalar route.
+        let scalar = params_with(true, false);
+        for r in 1..raws.len() {
+            assert!(
+                !matches!(
+                    sub_new_or_defer(&raws[0], &raws[r], &scalar, &mut buf, None),
+                    SubOrDefer::Defer
+                ),
+                "pair {r} deferred to the vectorized batch under forced scalar"
+            );
+        }
+        let mut err = vec![0.0f64; 16 * 41];
+        for (row, cells) in err.chunks_mut(41).enumerate() {
+            let self_trans = row % 5 == 0;
+            for (q, e) in cells.iter_mut().enumerate() {
+                let x = 10f64.powf(-(q as f64) / 10.0);
+                *e = if self_trans { 1.0 - x } else { x / 3.0 };
+            }
+        }
+        let run = |p: AlignParams| {
+            let mut b = B::new(pool(), 1e-40, 1e-4, true);
+            b.clusters[0].center = Some(0);
+            b_compare_parallel(&mut b, 0, &err, 41, &p, false, false);
+            b
+        };
+        let a = run(params_with(false, true));
+        for batch in [false, true] {
+            let z = run(params_with(batch, false));
+            let tag = format!("scalar batch={batch}");
+            assert_eq!(a.nalign, z.nalign, "{tag}: nalign");
+            assert_eq!(a.nshroud, z.nshroud, "{tag}: nshroud");
+            assert_eq!(a.clusters[0].comp.len(), z.clusters[0].comp.len(), "{tag}");
+            for (x, y) in a.clusters[0].comp.iter().zip(&z.clusters[0].comp) {
+                assert_eq!(x.index, y.index, "{tag}: index");
+                assert_eq!(x.hamming, y.hamming, "{tag}: hamming");
+                assert_eq!(x.lambda.to_bits(), y.lambda.to_bits(), "{tag}: lambda");
+            }
+            for (x, y) in a.raws.iter().zip(&z.raws) {
+                assert_eq!(x.comp.lambda.to_bits(), y.comp.lambda.to_bits(), "{tag}");
+                assert_eq!(x.comp.hamming, y.comp.hamming, "{tag}");
+            }
+        }
+        assert!(a.clusters[0].comp.len() > 30, "too few comps stored");
     }
 }

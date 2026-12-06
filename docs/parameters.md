@@ -61,7 +61,9 @@ matching R's `removeBimeraDenovo` (which respects the global `GAP_PENALTY`).
   dada2-rs always uses its vectorized banded aligner, and `SSE = 2` (R's SSE2
   selection) is moot since the Rust kernel autovectorizes (AVX2 is picked at
   runtime on x86-64; AVX-512 needs a `release-native` build). They are
-  result-equivalent.
+  result-equivalent. For benchmarking only, the `DADA2RS_FORCE_SCALAR=1`
+  environment gate turns the vectorized kernel off
+  ([benchmarking](benchmarking.md), §6b).
 
 ## Beyond `setDadaOpt()`: `--kmer-size`
 

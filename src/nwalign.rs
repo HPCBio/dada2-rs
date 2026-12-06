@@ -2038,6 +2038,11 @@ pub fn backend_repr(p: &AlignParams) -> String {
     } else {
         backend
     };
+    let backend = if p.vectorized {
+        backend
+    } else {
+        format!("{backend}; scalar DP (vectorized kernel off)")
+    };
     let backend = match p.end_model {
         EndModel::EndsFree => backend,
         EndModel::Free3p => format!("{backend}; end model: free-3p (experimental)"),
@@ -2365,6 +2370,18 @@ fn raw_align_or_defer(
 pub fn gapless_x86_compat() -> bool {
     static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| std::env::var_os("DADA2RS_GAPLESS_X86").is_some())
+}
+
+/// `DADA2RS_FORCE_SCALAR=1` sends every NW alignment down the scalar i32 path
+/// that pairs over [`VECTORIZED_MAX_LEN`] take, so that path can be timed and
+/// checked on any data (#21). Output is identical; only cost changes. Off by
+/// default; `0`, `off` and `false` also leave it off.
+pub fn force_scalar() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("DADA2RS_FORCE_SCALAR")
+            .is_ok_and(|v| !matches!(v.as_str(), "0" | "off" | "false" | ""))
+    })
 }
 
 fn pair_is_gapless(raw1: &Raw, raw2: &Raw, k: usize, scratch: &mut Vec<i32>) -> bool {
