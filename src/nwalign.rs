@@ -374,21 +374,17 @@ fn homopolymer_mask_into(seq: &[u8], mask: &mut Vec<bool>) {
     }
 }
 
-/// Trace back through the pointer matrix `p` and fill `al0`/`al1` with the
-/// alignment pair. Clears the buffers first so any prior alignment is
-/// overwritten; reuses the existing allocation.
-/// Shared by `align_endsfree`, `align_endsfree_homo`, and `align_standard`.
-#[allow(clippy::too_many_arguments)]
+/// Trace back through a pointer lookup and fill `al0`/`al1` with the alignment
+/// pair (1 diagonal, 2 left, 3 up). Clears the buffers first; reuses their
+/// allocation. Shared by the linear-gap scalar kernels.
 fn traceback_into(
-    p: &[u8],
-    ncol: usize,
+    ptr: impl Fn(usize, usize) -> u8,
     s1: &[u8],
     s2: &[u8],
-    len1: usize,
-    len2: usize,
     al0: &mut Vec<u8>,
     al1: &mut Vec<u8>,
 ) {
+    let (len1, len2) = (s1.len(), s2.len());
     al0.clear();
     al1.clear();
     al0.reserve(len1 + len2);
@@ -396,7 +392,7 @@ fn traceback_into(
     let mut i = len1;
     let mut j = len2;
     while i > 0 || j > 0 {
-        match p[i * ncol + j] {
+        match ptr(i, j) {
             1 => {
                 al0.push(s1[i - 1]);
                 al1.push(s2[j - 1]);
@@ -431,27 +427,64 @@ pub(crate) fn band_adjust(len1: usize, len2: usize, band: i32) -> (i32, i32) {
     }
 }
 
-/// Fill band-boundary sentinels into a flat DP matrix.
-fn fill_band_sentinels(
-    d: &mut [i32],
-    ncol: usize,
-    len1: usize,
+/// Row-banded layout of an `(len1 + 1) x (len2 + 1)` DP matrix (#21). Row `i`
+/// keeps only columns `lo(i)..=hi(i)`, the band, in a slot of `stride` cells:
+/// column `lo(i)` sits at offset 1, so offsets 0 and `hi - lo + 2` hold the
+/// out-of-band neighbours the recurrence reads (the `BAND_SENTINEL` cells of
+/// the full matrix). Storage is `O(len1 * band)` instead of `O(len1 * len2)`;
+/// with `band < 0` a row is the full `len2 + 1` columns.
+#[derive(Clone, Copy)]
+struct BandRows {
+    lband: usize,
+    rband: usize,
     len2: usize,
-    lband: i32,
-    rband: i32,
-    band: i32,
-) {
-    if band >= 0 && (band < len1 as i32 || band < len2 as i32) {
-        for i in 0..=len1 {
-            let li = i as i32 - lband - 1;
-            if li >= 0 {
-                d[i * ncol + li as usize] = BAND_SENTINEL;
-            }
-            let ri = i as i32 + rband + 1;
-            if ri <= len2 as i32 {
-                d[i * ncol + ri as usize] = BAND_SENTINEL;
-            }
+    stride: usize,
+}
+
+impl BandRows {
+    fn new(len1: usize, len2: usize, band: i32) -> Self {
+        let (lband, rband) = if band >= 0 {
+            let (l, r) = band_adjust(len1, len2, band);
+            (l as usize, r as usize)
+        } else {
+            (len1, len2)
+        };
+        let width = (len2 + 1).min(lband + rband + 1);
+        Self {
+            lband,
+            rband,
+            len2,
+            stride: width + 2,
         }
+    }
+
+    /// First in-band column of row `i`.
+    #[inline(always)]
+    fn lo(&self, i: usize) -> usize {
+        i.saturating_sub(self.lband)
+    }
+
+    /// Last in-band column of row `i`.
+    #[inline(always)]
+    fn hi(&self, i: usize) -> usize {
+        (i + self.rband).min(self.len2)
+    }
+
+    /// Offset of column `j` in row `i`'s slot; valid for `lo - 1 ..= hi + 1`.
+    #[inline(always)]
+    fn off(&self, i: usize, j: usize) -> usize {
+        j + 1 - self.lo(i)
+    }
+
+    /// Cells of a full pointer matrix in this layout.
+    fn cells(&self, len1: usize) -> usize {
+        (len1 + 1) * self.stride
+    }
+
+    /// Whether `(i, j)` lies in the band.
+    #[inline(always)]
+    fn contains(&self, i: usize, j: usize) -> bool {
+        j >= self.lo(i) && j <= self.hi(i)
     }
 }
 
@@ -515,87 +548,162 @@ pub fn align_ends_with_buf(
     ends: EndModel,
     buf: &mut AlignBuffers,
 ) {
+    align_linear_banded::<false>(s1, s2, match_score, mismatch, gap_p, gap_p, band, ends, buf);
+}
+
+/// The linear-gap scalar kernel behind [`align_ends_with_buf`] and, with
+/// `HOMO`, [`align_endsfree_homo_with_buf`]: gaps consuming a base inside a
+/// homopolymer run cost `homo_gap_p`. `HOMO` is a const so the plain kernel
+/// carries no per-cell mask test.
+///
+/// Scores live in two rolling rows and traceback pointers in [`BandRows`], so
+/// a call touches `O(len1 * band)` cells rather than clearing and filling an
+/// `(len1 + 1) x (len2 + 1)` matrix (#21). The recurrence, tie order and
+/// `BAND_SENTINEL` neighbours are those of the full-matrix kernel, so the
+/// alignment is byte-identical to it (`scalar_reference`).
+#[allow(clippy::too_many_arguments)]
+fn align_linear_banded<const HOMO: bool>(
+    s1: &[u8],
+    s2: &[u8],
+    match_score: i32,
+    mismatch: i32,
+    gap_p: i32,
+    homo_gap_p: i32,
+    band: i32,
+    ends: EndModel,
+    buf: &mut AlignBuffers,
+) {
     let (begin_free, end_free) = ends.free_ends();
     let len1 = s1.len();
     let len2 = s2.len();
-    let ncol = len2 + 1;
-    let nrow = len1 + 1;
+    let rows = BandRows::new(len1, len2, band);
+    let stride = rows.stride;
 
-    reset_buf(&mut buf.d32, nrow * ncol, 0i32);
-    reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+    if HOMO {
+        homopolymer_mask_into(s1, &mut buf.homo1);
+        homopolymer_mask_into(s2, &mut buf.homo2);
+    }
+    if buf.d32.len() < 2 * stride {
+        buf.d32.resize(2 * stride, 0);
+    }
+    reset_pointers(&mut buf.p32, rows.cells(len1));
     {
-        let d = &mut buf.d32[..nrow * ncol];
-        let p = &mut buf.p32[..nrow * ncol];
-
-        // Initialise edges: score 0 when leading gaps are free.
-        for slot in p.iter_mut().step_by(ncol).take(len1 + 1) {
-            *slot = 3;
-        }
-        p[..=len2].fill(2);
-        if !begin_free {
-            for i in 1..=len1 {
-                d[i * ncol] = d[(i - 1) * ncol] + gap_p;
+        let homo1: &[bool] = if HOMO { &buf.homo1[..len1] } else { &[] };
+        let homo2: &[bool] = if HOMO { &buf.homo2[..len2] } else { &[] };
+        // Gap cost of consuming s1[i - 1] (up) or s2[j - 1] (left).
+        let g1 = |i: usize| {
+            if HOMO && homo1[i - 1] {
+                homo_gap_p
+            } else {
+                gap_p
             }
-            for j in 1..=len2 {
-                d[j] = d[j - 1] + gap_p;
+        };
+        let g2 = |j: usize| {
+            if HOMO && homo2[j - 1] {
+                homo_gap_p
+            } else {
+                gap_p
             }
+        };
+        let (mut prev, mut cur) = buf.d32[..2 * stride].split_at_mut(stride);
+        let p = &mut buf.p32[..rows.cells(len1)];
+
+        // Row 0: the leading-gap edge, free or penalised (#289).
+        let hi0 = rows.hi(0);
+        let mut edge = 0i32;
+        prev[rows.off(0, 0)] = 0;
+        for j in 1..=hi0 {
+            if !begin_free {
+                edge += g2(j);
+            }
+            prev[rows.off(0, j)] = edge;
+        }
+        if hi0 < len2 {
+            prev[rows.off(0, hi0 + 1)] = BAND_SENTINEL;
         }
 
-        let (lband, rband) = band_adjust(len1, len2, band);
-        fill_band_sentinels(d, ncol, len1, len2, lband, rband, band);
-
+        let mut col0 = 0i32;
         for i in 1..=len1 {
-            let l = if band >= 0 {
-                (i as i32 - lband).max(1) as usize
-            } else {
-                1
-            };
-            let r = if band >= 0 {
-                (i as i32 + rband).min(len2 as i32) as usize
-            } else {
-                len2
-            };
-            for j in l..=r {
-                let left = if end_free && i == len1 {
-                    d[i * ncol + j - 1]
-                } else {
-                    d[i * ncol + j - 1] + gap_p
-                };
-                let up = if end_free && j == len2 {
-                    d[(i - 1) * ncol + j]
-                } else {
-                    d[(i - 1) * ncol + j] + gap_p
-                };
-                let diag = d[(i - 1) * ncol + j - 1]
-                    + if s1[i - 1] == s2[j - 1] {
-                        match_score
-                    } else {
-                        mismatch
-                    };
-
-                if up >= diag && up >= left {
-                    d[i * ncol + j] = up;
-                    p[i * ncol + j] = 3;
-                } else if left >= diag {
-                    d[i * ncol + j] = left;
-                    p[i * ncol + j] = 2;
-                } else {
-                    d[i * ncol + j] = diag;
-                    p[i * ncol + j] = 1;
-                }
+            let (lo, hi) = (rows.lo(i), rows.hi(i));
+            if !begin_free {
+                col0 += g1(i);
             }
+            // Column lo - 1 (or column 0, the edge, while it is in the band).
+            if lo == 0 {
+                cur[rows.off(i, 0)] = col0;
+            } else {
+                cur[0] = BAND_SENTINEL;
+            }
+            // Column j of row i sits at offset j + 1 - lo, of row i - 1 at
+            // j + 1 - lo_p; j >= lo >= lo_p, so no offset underflows. The left
+            // and diagonal neighbours ride in registers: left is the cell just
+            // computed, diagonal the `up` read one column earlier.
+            let lo_p = rows.lo(i - 1);
+            let j0 = lo.max(1);
+            let prow = &mut p[i * stride..(i + 1) * stride];
+            let last_row = end_free && i == len1;
+            let gi = g1(i);
+            let a = s1[i - 1];
+            let mut left_raw = cur[j0 - lo];
+            let mut diag_raw = prev[j0 - lo_p];
+            let ups = &prev[j0 + 1 - lo_p..hi + 2 - lo_p];
+            let cells = cur[j0 + 1 - lo..hi + 2 - lo]
+                .iter_mut()
+                .zip(&mut prow[j0 + 1 - lo..hi + 2 - lo]);
+            for (((j, &up_raw), &b), (dv, pv)) in (j0..).zip(ups).zip(&s2[j0 - 1..hi]).zip(cells) {
+                let left = if last_row { left_raw } else { left_raw + g2(j) };
+                let up = if end_free && j == len2 {
+                    up_raw
+                } else {
+                    up_raw + gi
+                };
+                let diag = diag_raw + if a == b { match_score } else { mismatch };
+                // Ties prefer up, then left, then diagonal. The score is the
+                // max whichever wins, so only the pointer depends on the order;
+                // written without branches, as the comparisons are data-driven.
+                let side = left.max(diag);
+                let v = up.max(side);
+                let ptr = if up >= side {
+                    3
+                } else {
+                    1 + (left >= diag) as u8
+                };
+                *dv = v;
+                *pv = ptr;
+                left_raw = v;
+                diag_raw = up_raw;
+            }
+            if hi < len2 {
+                cur[hi + 2 - lo] = BAND_SENTINEL;
+            }
+            std::mem::swap(&mut prev, &mut cur);
         }
     }
+    let p = &buf.p32[..rows.cells(len1)];
     traceback_into(
-        &buf.p32[..nrow * ncol],
-        ncol,
+        |i, j| banded_pointer(p, &rows, i, j),
         s1,
         s2,
-        len1,
-        len2,
         &mut buf.al0,
         &mut buf.al1,
     );
+}
+
+/// Traceback pointer of cell `(i, j)` in a [`BandRows`] matrix of the linear
+/// kernels. The edges are implicit (row 0 moves left, column 0 moves up). An
+/// out-of-band cell reads 0, as the cleared full matrix did, so a traceback
+/// that strays outside the band panics instead of following a stale pointer.
+#[inline(always)]
+fn banded_pointer(p: &[u8], rows: &BandRows, i: usize, j: usize) -> u8 {
+    if i == 0 {
+        2
+    } else if j == 0 {
+        3
+    } else if rows.contains(i, j) {
+        p[i * rows.stride + rows.off(i, j)]
+    } else {
+        0
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -704,7 +812,6 @@ pub fn align_affine_with_buf(
     let len1 = s1.len();
     let len2 = s2.len();
     let ncol = len2 + 1;
-    let nrow = len1 + 1;
     let (lband, rband) = band_adjust(len1, len2, band);
     let edge = |n: usize| {
         if begin_free {
@@ -714,11 +821,14 @@ pub fn align_affine_with_buf(
         }
     };
 
-    reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+    let rows = BandRows::new(len1, len2, band);
+    let stride = rows.stride;
+    reset_pointers(&mut buf.p32, rows.cells(len1));
     reset_buf(&mut buf.aff_h, ncol + 1, AFF_NEG);
     reset_buf(&mut buf.aff_f, ncol + 1, AFF_NEG);
     {
-        let p = &mut buf.p32[..nrow * ncol];
+        // Traceback pointers in the band only (#21); the edges are implicit.
+        let p = &mut buf.p32[..rows.cells(len1)];
         // In-place rows: before row i they hold row i-1, after it row i.
         let h = &mut buf.aff_h[..ncol + 1];
         let f = &mut buf.aff_f[..ncol + 1];
@@ -730,11 +840,8 @@ pub fn align_affine_with_buf(
         } else {
             len2
         };
-        for j in 1..=len2 {
-            if j <= r0 {
-                h[j] = edge(j);
-            }
-            p[j] = 2 | if j > 1 { AFF_E_EXT } else { 0 };
+        for (j, hj) in h.iter_mut().enumerate().take(r0 + 1).skip(1) {
+            *hj = edge(j);
         }
 
         for i in 1..=len1 {
@@ -746,7 +853,8 @@ pub fn align_affine_with_buf(
             } else {
                 (1, len2)
             };
-            p[i * ncol] = 3 | if i > 1 { AFF_F_EXT } else { 0 };
+            let lo = rows.lo(i);
+            let prow = &mut p[i * stride..(i + 1) * stride];
             // Column l-1 of this row: the leading-gap edge while column 0 is
             // inside the band (j - i >= -lband), otherwise outside it.
             let mut diag = h[l - 1];
@@ -797,7 +905,7 @@ pub fn align_affine_with_buf(
                 } else {
                     (d, 1)
                 };
-                p[i * ncol + j] = src | e_flag | f_flag;
+                prow[j + 1 - lo] = src | e_flag | f_flag;
                 diag = up;
                 h[j] = h_new;
                 f[j] = f_new;
@@ -811,8 +919,19 @@ pub fn align_affine_with_buf(
             }
         }
     }
+    let p = &buf.p32[..rows.cells(len1)];
     affine_traceback_into(
-        |i, j| buf.p32[i * ncol + j],
+        |i, j| {
+            if i == 0 {
+                2 | if j > 1 { AFF_E_EXT } else { 0 }
+            } else if j == 0 {
+                3 | if i > 1 { AFF_F_EXT } else { 0 }
+            } else if rows.contains(i, j) {
+                p[i * stride + rows.off(i, j)]
+            } else {
+                0
+            }
+        },
         s1,
         s2,
         &mut buf.al0,
@@ -1245,106 +1364,16 @@ pub fn align_endsfree_homo_with_buf(
     params: &AlignParams,
     buf: &mut AlignBuffers,
 ) {
-    let AlignParams {
-        match_score,
-        mismatch,
-        gap_p,
-        homo_gap_p,
-        band,
-        end_model,
-        ..
-    } = *params;
-    let (begin_free, end_free) = end_model.free_ends();
-    let len1 = s1.len();
-    let len2 = s2.len();
-    let ncol = len2 + 1;
-    let nrow = len1 + 1;
-
-    homopolymer_mask_into(s1, &mut buf.homo1);
-    homopolymer_mask_into(s2, &mut buf.homo2);
-    reset_buf(&mut buf.d32, nrow * ncol, 0i32);
-    reset_buf(&mut buf.p32, nrow * ncol, 0u8);
-    {
-        let homo1 = &buf.homo1[..len1];
-        let homo2 = &buf.homo2[..len2];
-        let d = &mut buf.d32[..nrow * ncol];
-        let p = &mut buf.p32[..nrow * ncol];
-
-        for slot in p.iter_mut().step_by(ncol).take(len1 + 1) {
-            *slot = 3;
-        }
-        p[..=len2].fill(2);
-        // Penalised leading gaps (issue #289) cost what an interior gap at that
-        // position would.
-        if !begin_free {
-            for i in 1..=len1 {
-                let g = if homo1[i - 1] { homo_gap_p } else { gap_p };
-                d[i * ncol] = d[(i - 1) * ncol] + g;
-            }
-            for j in 1..=len2 {
-                let g = if homo2[j - 1] { homo_gap_p } else { gap_p };
-                d[j] = d[j - 1] + g;
-            }
-        }
-
-        let (lband, rband) = band_adjust(len1, len2, band);
-        fill_band_sentinels(d, ncol, len1, len2, lband, rband, band);
-
-        for i in 1..=len1 {
-            let l = if band >= 0 {
-                (i as i32 - lband).max(1) as usize
-            } else {
-                1
-            };
-            let r = if band >= 0 {
-                (i as i32 + rband).min(len2 as i32) as usize
-            } else {
-                len2
-            };
-            for j in l..=r {
-                let left = if end_free && i == len1 {
-                    d[i * ncol + j - 1]
-                } else if homo2[j - 1] {
-                    d[i * ncol + j - 1] + homo_gap_p
-                } else {
-                    d[i * ncol + j - 1] + gap_p
-                };
-                let up = if end_free && j == len2 {
-                    d[(i - 1) * ncol + j]
-                } else if homo1[i - 1] {
-                    d[(i - 1) * ncol + j] + homo_gap_p
-                } else {
-                    d[(i - 1) * ncol + j] + gap_p
-                };
-                let diag = d[(i - 1) * ncol + j - 1]
-                    + if s1[i - 1] == s2[j - 1] {
-                        match_score
-                    } else {
-                        mismatch
-                    };
-
-                if up >= diag && up >= left {
-                    d[i * ncol + j] = up;
-                    p[i * ncol + j] = 3;
-                } else if left >= diag {
-                    d[i * ncol + j] = left;
-                    p[i * ncol + j] = 2;
-                } else {
-                    d[i * ncol + j] = diag;
-                    p[i * ncol + j] = 1;
-                }
-            }
-        }
-    }
-    traceback_into(
-        &buf.p32[..nrow * ncol],
-        ncol,
+    align_linear_banded::<true>(
         s1,
         s2,
-        len1,
-        len2,
-        &mut buf.al0,
-        &mut buf.al1,
+        params.match_score,
+        params.mismatch,
+        params.gap_p,
+        params.homo_gap_p,
+        params.band,
+        params.end_model,
+        buf,
     );
 }
 
@@ -1379,72 +1408,15 @@ pub fn align_standard_with_buf(
     band: i32,
     buf: &mut AlignBuffers,
 ) {
-    let len1 = s1.len();
-    let len2 = s2.len();
-    let ncol = len2 + 1;
-    let nrow = len1 + 1;
-
-    reset_buf(&mut buf.d32, nrow * ncol, 0i32);
-    reset_buf(&mut buf.p32, nrow * ncol, 0u8);
-    {
-        let d = &mut buf.d32[..nrow * ncol];
-        let p = &mut buf.p32[..nrow * ncol];
-
-        for i in 1..=len1 {
-            d[i * ncol] = d[(i - 1) * ncol] + gap_p;
-            p[i * ncol] = 3;
-        }
-        for j in 1..=len2 {
-            d[j] = d[j - 1] + gap_p;
-            p[j] = 2;
-        }
-
-        let (lband, rband) = band_adjust(len1, len2, band);
-        fill_band_sentinels(d, ncol, len1, len2, lband, rband, band);
-
-        for i in 1..=len1 {
-            let l = if band >= 0 {
-                (i as i32 - lband).max(1) as usize
-            } else {
-                1
-            };
-            let r = if band >= 0 {
-                (i as i32 + rband).min(len2 as i32) as usize
-            } else {
-                len2
-            };
-            for j in l..=r {
-                let left = d[i * ncol + j - 1] + gap_p;
-                let up = d[(i - 1) * ncol + j] + gap_p;
-                let diag = d[(i - 1) * ncol + j - 1]
-                    + if s1[i - 1] == s2[j - 1] {
-                        match_score
-                    } else {
-                        mismatch
-                    };
-
-                if up >= diag && up >= left {
-                    d[i * ncol + j] = up;
-                    p[i * ncol + j] = 3;
-                } else if left >= diag {
-                    d[i * ncol + j] = left;
-                    p[i * ncol + j] = 2;
-                } else {
-                    d[i * ncol + j] = diag;
-                    p[i * ncol + j] = 1;
-                }
-            }
-        }
-    }
-    traceback_into(
-        &buf.p32[..nrow * ncol],
-        ncol,
+    align_ends_with_buf(
         s1,
         s2,
-        len1,
-        len2,
-        &mut buf.al0,
-        &mut buf.al1,
+        match_score,
+        mismatch,
+        gap_p,
+        band,
+        EndModel::Global,
+        buf,
     );
 }
 
@@ -5549,6 +5521,836 @@ mod affine_tests {
                 assert!(score(&buf.al0, &buf.al1, -2, ends) <= full);
                 align_affine_with_buf(&s1, &s2, MATCH, MM, GAP, -2, 200, ends, &mut buf);
                 assert_eq!((&buf.al0, &buf.al1), (&u0, &u1));
+            }
+        }
+    }
+}
+
+/// Verbatim copies of the full-matrix scalar kernels as they stood before
+/// band-only storage (#21), kept as byte-identity oracles: the banded kernels
+/// must give the same alignment strings, not just the same score.
+#[cfg(test)]
+pub(crate) mod scalar_reference {
+    use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ends_reference(
+        s1: &[u8],
+        s2: &[u8],
+        match_score: i32,
+        mismatch: i32,
+        gap_p: i32,
+        band: i32,
+        ends: EndModel,
+        buf: &mut AlignBuffers,
+    ) {
+        let (begin_free, end_free) = ends.free_ends();
+        let len1 = s1.len();
+        let len2 = s2.len();
+        let ncol = len2 + 1;
+        let nrow = len1 + 1;
+
+        reset_buf(&mut buf.d32, nrow * ncol, 0i32);
+        reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+        {
+            let d = &mut buf.d32[..nrow * ncol];
+            let p = &mut buf.p32[..nrow * ncol];
+
+            // Initialise edges: score 0 when leading gaps are free.
+            for slot in p.iter_mut().step_by(ncol).take(len1 + 1) {
+                *slot = 3;
+            }
+            p[..=len2].fill(2);
+            if !begin_free {
+                for i in 1..=len1 {
+                    d[i * ncol] = d[(i - 1) * ncol] + gap_p;
+                }
+                for j in 1..=len2 {
+                    d[j] = d[j - 1] + gap_p;
+                }
+            }
+
+            let (lband, rband) = band_adjust(len1, len2, band);
+            fill_band_sentinels_reference(d, ncol, len1, len2, lband, rband, band);
+
+            for i in 1..=len1 {
+                let l = if band >= 0 {
+                    (i as i32 - lband).max(1) as usize
+                } else {
+                    1
+                };
+                let r = if band >= 0 {
+                    (i as i32 + rband).min(len2 as i32) as usize
+                } else {
+                    len2
+                };
+                for j in l..=r {
+                    let left = if end_free && i == len1 {
+                        d[i * ncol + j - 1]
+                    } else {
+                        d[i * ncol + j - 1] + gap_p
+                    };
+                    let up = if end_free && j == len2 {
+                        d[(i - 1) * ncol + j]
+                    } else {
+                        d[(i - 1) * ncol + j] + gap_p
+                    };
+                    let diag = d[(i - 1) * ncol + j - 1]
+                        + if s1[i - 1] == s2[j - 1] {
+                            match_score
+                        } else {
+                            mismatch
+                        };
+
+                    if up >= diag && up >= left {
+                        d[i * ncol + j] = up;
+                        p[i * ncol + j] = 3;
+                    } else if left >= diag {
+                        d[i * ncol + j] = left;
+                        p[i * ncol + j] = 2;
+                    } else {
+                        d[i * ncol + j] = diag;
+                        p[i * ncol + j] = 1;
+                    }
+                }
+            }
+        }
+        traceback_reference(
+            &buf.p32[..nrow * ncol],
+            ncol,
+            s1,
+            s2,
+            len1,
+            len2,
+            &mut buf.al0,
+            &mut buf.al1,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn homo_reference(
+        s1: &[u8],
+        s2: &[u8],
+        params: &AlignParams,
+        buf: &mut AlignBuffers,
+    ) {
+        let AlignParams {
+            match_score,
+            mismatch,
+            gap_p,
+            homo_gap_p,
+            band,
+            end_model,
+            ..
+        } = *params;
+        let (begin_free, end_free) = end_model.free_ends();
+        let len1 = s1.len();
+        let len2 = s2.len();
+        let ncol = len2 + 1;
+        let nrow = len1 + 1;
+
+        homopolymer_mask_into(s1, &mut buf.homo1);
+        homopolymer_mask_into(s2, &mut buf.homo2);
+        reset_buf(&mut buf.d32, nrow * ncol, 0i32);
+        reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+        {
+            let homo1 = &buf.homo1[..len1];
+            let homo2 = &buf.homo2[..len2];
+            let d = &mut buf.d32[..nrow * ncol];
+            let p = &mut buf.p32[..nrow * ncol];
+
+            for slot in p.iter_mut().step_by(ncol).take(len1 + 1) {
+                *slot = 3;
+            }
+            p[..=len2].fill(2);
+            // Penalised leading gaps (issue #289) cost what an interior gap at that
+            // position would.
+            if !begin_free {
+                for i in 1..=len1 {
+                    let g = if homo1[i - 1] { homo_gap_p } else { gap_p };
+                    d[i * ncol] = d[(i - 1) * ncol] + g;
+                }
+                for j in 1..=len2 {
+                    let g = if homo2[j - 1] { homo_gap_p } else { gap_p };
+                    d[j] = d[j - 1] + g;
+                }
+            }
+
+            let (lband, rband) = band_adjust(len1, len2, band);
+            fill_band_sentinels_reference(d, ncol, len1, len2, lband, rband, band);
+
+            for i in 1..=len1 {
+                let l = if band >= 0 {
+                    (i as i32 - lband).max(1) as usize
+                } else {
+                    1
+                };
+                let r = if band >= 0 {
+                    (i as i32 + rband).min(len2 as i32) as usize
+                } else {
+                    len2
+                };
+                for j in l..=r {
+                    let left = if end_free && i == len1 {
+                        d[i * ncol + j - 1]
+                    } else if homo2[j - 1] {
+                        d[i * ncol + j - 1] + homo_gap_p
+                    } else {
+                        d[i * ncol + j - 1] + gap_p
+                    };
+                    let up = if end_free && j == len2 {
+                        d[(i - 1) * ncol + j]
+                    } else if homo1[i - 1] {
+                        d[(i - 1) * ncol + j] + homo_gap_p
+                    } else {
+                        d[(i - 1) * ncol + j] + gap_p
+                    };
+                    let diag = d[(i - 1) * ncol + j - 1]
+                        + if s1[i - 1] == s2[j - 1] {
+                            match_score
+                        } else {
+                            mismatch
+                        };
+
+                    if up >= diag && up >= left {
+                        d[i * ncol + j] = up;
+                        p[i * ncol + j] = 3;
+                    } else if left >= diag {
+                        d[i * ncol + j] = left;
+                        p[i * ncol + j] = 2;
+                    } else {
+                        d[i * ncol + j] = diag;
+                        p[i * ncol + j] = 1;
+                    }
+                }
+            }
+        }
+        traceback_reference(
+            &buf.p32[..nrow * ncol],
+            ncol,
+            s1,
+            s2,
+            len1,
+            len2,
+            &mut buf.al0,
+            &mut buf.al1,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn standard_reference(
+        s1: &[u8],
+        s2: &[u8],
+        match_score: i32,
+        mismatch: i32,
+        gap_p: i32,
+        band: i32,
+        buf: &mut AlignBuffers,
+    ) {
+        let len1 = s1.len();
+        let len2 = s2.len();
+        let ncol = len2 + 1;
+        let nrow = len1 + 1;
+
+        reset_buf(&mut buf.d32, nrow * ncol, 0i32);
+        reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+        {
+            let d = &mut buf.d32[..nrow * ncol];
+            let p = &mut buf.p32[..nrow * ncol];
+
+            for i in 1..=len1 {
+                d[i * ncol] = d[(i - 1) * ncol] + gap_p;
+                p[i * ncol] = 3;
+            }
+            for j in 1..=len2 {
+                d[j] = d[j - 1] + gap_p;
+                p[j] = 2;
+            }
+
+            let (lband, rband) = band_adjust(len1, len2, band);
+            fill_band_sentinels_reference(d, ncol, len1, len2, lband, rband, band);
+
+            for i in 1..=len1 {
+                let l = if band >= 0 {
+                    (i as i32 - lband).max(1) as usize
+                } else {
+                    1
+                };
+                let r = if band >= 0 {
+                    (i as i32 + rband).min(len2 as i32) as usize
+                } else {
+                    len2
+                };
+                for j in l..=r {
+                    let left = d[i * ncol + j - 1] + gap_p;
+                    let up = d[(i - 1) * ncol + j] + gap_p;
+                    let diag = d[(i - 1) * ncol + j - 1]
+                        + if s1[i - 1] == s2[j - 1] {
+                            match_score
+                        } else {
+                            mismatch
+                        };
+
+                    if up >= diag && up >= left {
+                        d[i * ncol + j] = up;
+                        p[i * ncol + j] = 3;
+                    } else if left >= diag {
+                        d[i * ncol + j] = left;
+                        p[i * ncol + j] = 2;
+                    } else {
+                        d[i * ncol + j] = diag;
+                        p[i * ncol + j] = 1;
+                    }
+                }
+            }
+        }
+        traceback_reference(
+            &buf.p32[..nrow * ncol],
+            ncol,
+            s1,
+            s2,
+            len1,
+            len2,
+            &mut buf.al0,
+            &mut buf.al1,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn affine_reference(
+        s1: &[u8],
+        s2: &[u8],
+        match_score: i32,
+        mismatch: i32,
+        gap_p: i32,
+        gap_open_p: i32,
+        band: i32,
+        ends: EndModel,
+        buf: &mut AlignBuffers,
+    ) {
+        let (begin_free, end_free) = ends.free_ends();
+        let len1 = s1.len();
+        let len2 = s2.len();
+        let ncol = len2 + 1;
+        let nrow = len1 + 1;
+        let (lband, rband) = band_adjust(len1, len2, band);
+        let edge = |n: usize| {
+            if begin_free {
+                0
+            } else {
+                gap_open_p + n as i32 * gap_p
+            }
+        };
+
+        reset_buf(&mut buf.p32, nrow * ncol, 0u8);
+        reset_buf(&mut buf.aff_h, ncol + 1, AFF_NEG);
+        reset_buf(&mut buf.aff_f, ncol + 1, AFF_NEG);
+        {
+            let p = &mut buf.p32[..nrow * ncol];
+            // In-place rows: before row i they hold row i-1, after it row i.
+            let h = &mut buf.aff_h[..ncol + 1];
+            let f = &mut buf.aff_f[..ncol + 1];
+
+            // Row 0: leading gaps in s1 (E state).
+            h[0] = 0;
+            let r0 = if band >= 0 {
+                (rband.max(0) as usize).min(len2)
+            } else {
+                len2
+            };
+            for j in 1..=len2 {
+                if j <= r0 {
+                    h[j] = edge(j);
+                }
+                p[j] = 2 | if j > 1 { AFF_E_EXT } else { 0 };
+            }
+
+            for i in 1..=len1 {
+                let (l, r) = if band >= 0 {
+                    (
+                        (i as i32 - lband).max(1) as usize,
+                        (i as i32 + rband).min(len2 as i32) as usize,
+                    )
+                } else {
+                    (1, len2)
+                };
+                p[i * ncol] = 3 | if i > 1 { AFF_F_EXT } else { 0 };
+                // Column l-1 of this row: the leading-gap edge while column 0 is
+                // inside the band (j - i >= -lband), otherwise outside it.
+                let mut diag = h[l - 1];
+                let left_val = if l == 1 && (band < 0 || i as i32 <= lband) {
+                    edge(i)
+                } else {
+                    AFF_NEG
+                };
+                h[l - 1] = left_val;
+                f[l - 1] = left_val;
+                let mut h_left = left_val;
+                let mut e = AFF_NEG;
+                let last_row = i == len1;
+                for j in l..=r {
+                    let up = h[j];
+                    // E: gap in s1 (move left). Free in the last row if the end is free.
+                    let (e_open, e_ext) = if end_free && last_row {
+                        (h_left, e)
+                    } else {
+                        (h_left + gap_open_p + gap_p, e + gap_p)
+                    };
+                    let (e_new, e_flag) = if e_ext >= e_open {
+                        (e_ext, AFF_E_EXT)
+                    } else {
+                        (e_open, 0)
+                    };
+                    // F: gap in s2 (move up). Free in the last column if the end is free.
+                    let (f_open, f_ext) = if end_free && j == len2 {
+                        (up, f[j])
+                    } else {
+                        (up + gap_open_p + gap_p, f[j] + gap_p)
+                    };
+                    let (f_new, f_flag) = if f_ext >= f_open {
+                        (f_ext, AFF_F_EXT)
+                    } else {
+                        (f_open, 0)
+                    };
+                    let d = diag
+                        + if s1[i - 1] == s2[j - 1] {
+                            match_score
+                        } else {
+                            mismatch
+                        };
+                    let (h_new, src) = if f_new >= d && f_new >= e_new {
+                        (f_new, 3)
+                    } else if e_new >= d {
+                        (e_new, 2)
+                    } else {
+                        (d, 1)
+                    };
+                    p[i * ncol + j] = src | e_flag | f_flag;
+                    diag = up;
+                    h[j] = h_new;
+                    f[j] = f_new;
+                    h_left = h_new;
+                    e = e_new;
+                }
+                // The next row reads `up` one column further right.
+                if r < len2 {
+                    h[r + 1] = AFF_NEG;
+                    f[r + 1] = AFF_NEG;
+                }
+            }
+        }
+        affine_traceback_into(
+            |i, j| buf.p32[i * ncol + j],
+            s1,
+            s2,
+            &mut buf.al0,
+            &mut buf.al1,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn traceback_reference(
+        p: &[u8],
+        ncol: usize,
+        s1: &[u8],
+        s2: &[u8],
+        len1: usize,
+        len2: usize,
+        al0: &mut Vec<u8>,
+        al1: &mut Vec<u8>,
+    ) {
+        al0.clear();
+        al1.clear();
+        al0.reserve(len1 + len2);
+        al1.reserve(len1 + len2);
+        let mut i = len1;
+        let mut j = len2;
+        while i > 0 || j > 0 {
+            match p[i * ncol + j] {
+                1 => {
+                    al0.push(s1[i - 1]);
+                    al1.push(s2[j - 1]);
+                    i -= 1;
+                    j -= 1;
+                }
+                2 => {
+                    al0.push(b'-');
+                    al1.push(s2[j - 1]);
+                    j -= 1;
+                }
+                3 => {
+                    al0.push(s1[i - 1]);
+                    al1.push(b'-');
+                    i -= 1;
+                }
+                _ => panic!("nwalign traceback: invalid pointer value at ({i},{j})"),
+            }
+        }
+        al0.reverse();
+        al1.reverse();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_band_sentinels_reference(
+        d: &mut [i32],
+        ncol: usize,
+        len1: usize,
+        len2: usize,
+        lband: i32,
+        rband: i32,
+        band: i32,
+    ) {
+        if band >= 0 && (band < len1 as i32 || band < len2 as i32) {
+            for i in 0..=len1 {
+                let li = i as i32 - lband - 1;
+                if li >= 0 {
+                    d[i * ncol + li as usize] = BAND_SENTINEL;
+                }
+                let ri = i as i32 + rband + 1;
+                if ri <= len2 as i32 {
+                    d[i * ncol + ri as usize] = BAND_SENTINEL;
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Banded kernels vs the full-matrix references (#21)
+    // -----------------------------------------------------------------------
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// A random sequence of `n` bases (1..=4, rarely N = 5), with homopolymer
+    /// runs so the homo kernel's masks are exercised.
+    fn random_seq(rng: &mut Rng, n: usize) -> Vec<u8> {
+        let mut v = Vec::with_capacity(n);
+        while v.len() < n {
+            let b = if rng.below(200) == 0 {
+                5
+            } else {
+                1 + rng.below(4) as u8
+            };
+            let run = if rng.below(8) == 0 {
+                3 + rng.below(4)
+            } else {
+                1
+            };
+            for _ in 0..run.min(n - v.len()) {
+                v.push(b);
+            }
+        }
+        v
+    }
+
+    /// `s` with `k` random edits: substitutions, short insertions and deletions
+    /// (including homopolymer-length changes), and end trims.
+    fn mutate(rng: &mut Rng, s: &[u8], k: usize) -> Vec<u8> {
+        let mut v = s.to_vec();
+        for _ in 0..k {
+            let pos = if v.is_empty() { 0 } else { rng.below(v.len()) };
+            match rng.below(6) {
+                0 | 1 if !v.is_empty() => v[pos] = 1 + rng.below(4) as u8,
+                2 => {
+                    let b = v.get(pos).copied().unwrap_or(1);
+                    for _ in 0..1 + rng.below(3) {
+                        v.insert(pos, b);
+                    }
+                }
+                3 if !v.is_empty() => {
+                    let n = (1 + rng.below(3)).min(v.len() - pos);
+                    v.drain(pos..pos + n);
+                }
+                4 if v.len() > 2 => {
+                    let n = 1 + rng.below(v.len() / 8 + 1);
+                    if rng.below(2) == 0 {
+                        v.drain(..n.min(v.len()));
+                    } else {
+                        v.truncate(v.len() - n.min(v.len()));
+                    }
+                }
+                _ => v.insert(pos, 1 + rng.below(4) as u8),
+            }
+        }
+        v
+    }
+
+    /// Fill the scalar scratch with garbage, so a banded kernel that reads a
+    /// cell it did not write this call diverges instead of passing by luck.
+    fn poison(buf: &mut AlignBuffers, rng: &mut Rng) {
+        for x in buf.p32.iter_mut() {
+            *x = 1 + rng.below(3) as u8;
+        }
+        for x in buf.d32.iter_mut() {
+            *x = rng.next() as i32 >> 8;
+        }
+    }
+
+    /// Pairs at length `n`: near-identical (the denoising regime), a few edits
+    /// apart, and unrelated (the worst case for the band edges).
+    fn pairs(rng: &mut Rng, n: usize, count: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
+        (0..count)
+            .map(|c| {
+                let s1 = random_seq(rng, n);
+                let s2 = match c % 4 {
+                    0 => mutate(rng, &s1, 1),
+                    1 => mutate(rng, &s1, 2 + n / 50),
+                    2 => {
+                        let k = 1 + rng.below(6);
+                        mutate(rng, &s1, k)
+                    }
+                    _ => {
+                        let m = n.saturating_sub(rng.below(n / 4 + 1));
+                        random_seq(rng, m)
+                    }
+                };
+                if c % 2 == 0 { (s1, s2) } else { (s2, s1) }
+            })
+            .collect()
+    }
+
+    const BANDS: [i32; 8] = [-1, 0, 1, 2, 5, 16, 32, 300];
+    const ENDS: [EndModel; 3] = [EndModel::EndsFree, EndModel::Free3p, EndModel::Global];
+
+    /// Run `check` over a length/band/pair grid; `long` adds ~1.5 kb and ~4.5 kb.
+    fn grid(seed: u64, long: bool, mut check: impl FnMut(&[u8], &[u8], i32)) {
+        let mut rng = Rng(seed);
+        let mut lens = vec![(0, 2), (1, 4), (2, 4), (7, 12), (40, 24), (250, 12)];
+        if long {
+            lens.extend([(1500, 3), (4500, 1)]);
+        }
+        for (n, count) in lens {
+            for (s1, s2) in pairs(&mut rng, n, count) {
+                for band in BANDS {
+                    check(&s1, &s2, band);
+                }
+            }
+            // Empty against non-empty, both ways.
+            let s = random_seq(&mut rng, n);
+            for band in BANDS {
+                check(&s, &[], band);
+                check(&[], &s, band);
+            }
+        }
+    }
+
+    fn assert_same(
+        kernel: &str,
+        got: &AlignBuffers,
+        want: (Vec<u8>, Vec<u8>),
+        s1: &[u8],
+        s2: &[u8],
+        band: i32,
+    ) {
+        assert!(
+            got.al0 == want.0 && got.al1 == want.1,
+            "{kernel}: banded kernel diverged from the full-matrix reference \
+             (len {}/{}, band {band})",
+            s1.len(),
+            s2.len()
+        );
+    }
+
+    fn reference(buf: &mut AlignBuffers, f: impl FnOnce(&mut AlignBuffers)) -> (Vec<u8>, Vec<u8>) {
+        f(buf);
+        (buf.al0.clone(), buf.al1.clone())
+    }
+
+    fn homo_params(ends: EndModel, band: i32) -> AlignParams {
+        AlignParams {
+            backend: AlignBackend::Nw,
+            end_model: ends,
+            wfa_max_edits: 0,
+            match_score: 5,
+            mismatch: -4,
+            gap_p: -8,
+            gap_open_p: 0,
+            homo_gap_p: -1,
+            use_kmers: true,
+            kdist_cutoff: 0.42,
+            screen_backend: ScreenBackend::Kmer,
+            minimizer_k: crate::minimizers::MINIMIZER_K,
+            minimizer_w: crate::minimizers::MINIMIZER_W,
+            screen_audit: false,
+            kmer_size: 5,
+            band,
+            vectorized: false,
+            gapless: true,
+            batch_align: false,
+        }
+    }
+
+    fn linear_matches(long: bool) {
+        let mut buf = AlignBuffers::new();
+        let mut rng = Rng(0x5eed_0021);
+        grid(0x21, long, |s1, s2, band| {
+            for ends in ENDS {
+                for (m, mm, g) in [(5, -4, -8), (1, -1, -1)] {
+                    let want = reference(&mut buf, |b| {
+                        ends_reference(s1, s2, m, mm, g, band, ends, b)
+                    });
+                    poison(&mut buf, &mut rng);
+                    align_ends_with_buf(s1, s2, m, mm, g, band, ends, &mut buf);
+                    assert_same("ends", &buf, want, s1, s2, band);
+                }
+                let params = homo_params(ends, band);
+                let want = reference(&mut buf, |b| homo_reference(s1, s2, &params, b));
+                poison(&mut buf, &mut rng);
+                align_endsfree_homo_with_buf(s1, s2, &params, &mut buf);
+                assert_same("homo", &buf, want, s1, s2, band);
+            }
+            let want = reference(&mut buf, |b| standard_reference(s1, s2, 5, -4, -8, band, b));
+            poison(&mut buf, &mut rng);
+            align_standard_with_buf(s1, s2, 5, -4, -8, band, &mut buf);
+            assert_same("standard", &buf, want, s1, s2, band);
+        });
+    }
+
+    fn affine_matches(long: bool) {
+        let mut buf = AlignBuffers::new();
+        let mut rng = Rng(0x5eed_0309);
+        grid(0x309, long, |s1, s2, band| {
+            for ends in ENDS {
+                for (g, go) in [(-8, -10), (-2, -6)] {
+                    let want = reference(&mut buf, |b| {
+                        affine_reference(s1, s2, 5, -4, g, go, band, ends, b)
+                    });
+                    poison(&mut buf, &mut rng);
+                    align_affine_with_buf(s1, s2, 5, -4, g, go, band, ends, &mut buf);
+                    assert_same("affine", &buf, want, s1, s2, band);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn banded_linear_matches_full_matrix() {
+        linear_matches(false);
+    }
+
+    #[test]
+    fn banded_affine_matches_full_matrix() {
+        affine_matches(false);
+    }
+
+    /// The same at ~1.5 kb and ~4.5 kb, past `VECTORIZED_MAX_LEN`, where the
+    /// scalar path runs in production. Slow on the reference side:
+    ///     just test --lib -- --ignored banded_long
+    #[test]
+    #[ignore]
+    fn banded_long_linear_matches_full_matrix() {
+        linear_matches(true);
+    }
+
+    #[test]
+    #[ignore]
+    fn banded_long_affine_matches_full_matrix() {
+        affine_matches(true);
+    }
+
+    /// Time per alignment, full-matrix reference vs banded scalar, with the
+    /// vectorized kernel for scale where it applies (<= 3500 bp), on N threads
+    /// at once. The full-matrix cost is memory traffic, so the gap should widen
+    /// with threads until bandwidth saturates; take the ladder to the node's
+    /// core count:
+    ///
+    ///     DADA2RS_BENCH_THREADS=1,8,24,48 just test --lib -- --ignored bench_banded_scalar --nocapture
+    #[test]
+    #[ignore]
+    fn bench_banded_scalar() {
+        let ladder: Vec<usize> = match std::env::var("DADA2RS_BENCH_THREADS") {
+            Ok(v) => v
+                .split(',')
+                .filter_map(|x| x.trim().parse().ok())
+                .filter(|&n: &usize| n > 0)
+                .collect(),
+            Err(_) => vec![1, 4, 8],
+        };
+        for &(len, band, iters, label) in &[
+            (250usize, 16i32, 4000usize, "MiSeq-like (250 bp, band 16)"),
+            (1500, 32, 200, "PacBio 16S (1.5 kb, band 32)"),
+            (4500, 32, 20, "RRN operon (4.5 kb, band 32)"),
+        ] {
+            println!("  {label}");
+            for &nthreads in &ladder {
+                let mut out = Vec::new();
+                for arm in 0..3 {
+                    if arm == 2 && len > VECTORIZED_MAX_LEN {
+                        out.push(f64::NAN);
+                        continue;
+                    }
+                    let ns: f64 = std::thread::scope(|sc| {
+                        let hs: Vec<_> = (0..nthreads)
+                            .map(|t| {
+                                sc.spawn(move || {
+                                    let mut rng = Rng(0x243F_6A88_85A3_08D3 ^ (t as u64 + 1));
+                                    let s1 = random_seq(&mut rng, len);
+                                    let s2 = mutate(&mut rng, &s1, 3 + len / 300);
+                                    let scores = VectorizedAlignScores {
+                                        match_score: 5,
+                                        mismatch: -4,
+                                        gap_p: -8,
+                                        begin_gap_p: 0,
+                                        end_gap_p: 0,
+                                        band,
+                                    };
+                                    let mut buf = AlignBuffers::new();
+                                    let once = |buf: &mut AlignBuffers| match arm {
+                                        0 => ends_reference(
+                                            &s1,
+                                            &s2,
+                                            5,
+                                            -4,
+                                            -8,
+                                            band,
+                                            EndModel::EndsFree,
+                                            buf,
+                                        ),
+                                        1 => align_ends_with_buf(
+                                            &s1,
+                                            &s2,
+                                            5,
+                                            -4,
+                                            -8,
+                                            band,
+                                            EndModel::EndsFree,
+                                            buf,
+                                        ),
+                                        _ => align_vectorized_with_buf(&s1, &s2, &scores, buf),
+                                    };
+                                    for _ in 0..iters / 10 + 1 {
+                                        once(&mut buf);
+                                    }
+                                    let t0 = std::time::Instant::now();
+                                    for _ in 0..iters {
+                                        once(&mut buf);
+                                    }
+                                    t0.elapsed().as_secs_f64() / iters as f64 * 1e9
+                                })
+                            })
+                            .collect();
+                        hs.into_iter().map(|h| h.join().unwrap()).sum::<f64>() / nthreads as f64
+                    });
+                    out.push(ns);
+                }
+                println!(
+                    "    {nthreads:>2} thread(s): full-matrix {:>10.0} ns  banded {:>9.0} ns ({:>5.1}x)  vectorized {:>8.0} ns  banded/vec {:.2}",
+                    out[0],
+                    out[1],
+                    out[0] / out[1],
+                    out[2],
+                    out[1] / out[2]
+                );
             }
         }
     }
