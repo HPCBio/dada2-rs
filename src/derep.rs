@@ -82,24 +82,28 @@ pub struct Derep {
     pub map: Vec<usize>,
 }
 
-/// Per-thread accumulator.  Can be merged in order to preserve read ordering.
+/// Per-thread accumulator. Can be merged in order to preserve read ordering.
+///
+/// Each sequence is held once, as its map key, with an integer Phred sum per
+/// position: 8 bytes a base. The `f64` sum and `u64` count it replaced took 16,
+/// plus a second copy of the sequence; at ~4.4 kb with mostly singleton reads
+/// that set dada's peak memory (#334). The count was redundant: every read of
+/// an exact-match unique covers every position. `i64` sums of the per-read
+/// `q - offset` values are exact, as the `f64` sums of integers were, so the
+/// stored `u32` (via [`checked_qual_sum`]) is unchanged.
 struct PartialDerep {
-    seq_order: Vec<Vec<u8>>,
     seq_to_idx: HashMap<Vec<u8>, usize>,
     counts: Vec<u64>,
-    qual_sums: Vec<Vec<f64>>,
-    qual_cnts: Vec<Vec<u64>>,
+    qual_sums: Vec<Vec<i64>>,
     map: Vec<usize>,
 }
 
 impl PartialDerep {
     fn new() -> Self {
         Self {
-            seq_order: Vec::new(),
             seq_to_idx: HashMap::new(),
             counts: Vec::new(),
             qual_sums: Vec::new(),
-            qual_cnts: Vec::new(),
             map: Vec::new(),
         }
     }
@@ -108,12 +112,10 @@ impl PartialDerep {
         let idx = match self.seq_to_idx.get(&seq) {
             Some(&i) => i,
             None => {
-                let i = self.seq_order.len();
-                self.seq_to_idx.insert(seq.clone(), i);
-                self.seq_order.push(seq.clone());
+                let i = self.counts.len();
+                self.seq_to_idx.insert(seq, i);
                 self.counts.push(0);
                 self.qual_sums.push(Vec::new());
-                self.qual_cnts.push(Vec::new());
                 i
             }
         };
@@ -122,71 +124,76 @@ impl PartialDerep {
         self.map.push(idx);
 
         let sums = &mut self.qual_sums[idx];
-        let cnts = &mut self.qual_cnts[idx];
         if qual.len() > sums.len() {
-            sums.resize(qual.len(), 0.0);
-            cnts.resize(qual.len(), 0);
+            sums.resize(qual.len(), 0);
         }
-        for (j, &q) in qual.iter().enumerate() {
-            sums[j] += (q as i16 - phred_offset as i16) as f64;
-            cnts[j] += 1;
+        for (s, &q) in sums.iter_mut().zip(qual) {
+            *s += q as i64 - phred_offset as i64;
         }
     }
 
     /// Merge `other` (which covers reads that come *after* `self`) into `self`.
     /// `other`'s local indices are remapped into `self`'s index space so that
-    /// the combined `map` remains in correct read order.
+    /// the combined `map` remains in correct read order. `other`'s sequences
+    /// and sums are moved, not copied, so a merge never holds two copies of a
+    /// new unique.
+    ///
+    /// New uniques are appended in `other`'s hash order rather than its index
+    /// order. Only the final order is observable, and [`Self::into_derep`]
+    /// sorts by a total order (count, then sequence), so this does not change
+    /// the output.
     fn merge(mut self, other: PartialDerep) -> PartialDerep {
-        let mut remap = vec![0usize; other.seq_order.len()];
+        if self.counts.is_empty() {
+            return other;
+        }
+        let PartialDerep {
+            seq_to_idx,
+            counts,
+            mut qual_sums,
+            map,
+        } = other;
+        let mut remap = vec![0usize; counts.len()];
 
-        for (i, seq) in other.seq_order.iter().enumerate() {
-            let idx = if let Some(&j) = self.seq_to_idx.get(seq) {
+        for (seq, i) in seq_to_idx {
+            let osums = std::mem::take(&mut qual_sums[i]);
+            let idx = if let Some(&j) = self.seq_to_idx.get(&seq) {
                 // Sequence already known — accumulate quality and count.
                 let sums = &mut self.qual_sums[j];
-                let cnts = &mut self.qual_cnts[j];
-                let osums = &other.qual_sums[i];
-                let ocnts = &other.qual_cnts[i];
                 if osums.len() > sums.len() {
-                    sums.resize(osums.len(), 0.0);
-                    cnts.resize(ocnts.len(), 0);
+                    sums.resize(osums.len(), 0);
                 }
-                for k in 0..osums.len() {
-                    sums[k] += osums[k];
-                    cnts[k] += ocnts[k];
+                for (s, o) in sums.iter_mut().zip(&osums) {
+                    *s += o;
                 }
-                self.counts[j] += other.counts[i];
+                self.counts[j] += counts[i];
                 j
             } else {
-                let j = self.seq_order.len();
-                self.seq_to_idx.insert(seq.clone(), j);
-                self.seq_order.push(seq.clone());
-                self.counts.push(other.counts[i]);
-                self.qual_sums.push(other.qual_sums[i].clone());
-                self.qual_cnts.push(other.qual_cnts[i].clone());
+                let j = self.counts.len();
+                self.seq_to_idx.insert(seq, j);
+                self.counts.push(counts[i]);
+                self.qual_sums.push(osums);
                 j
             };
             remap[i] = idx;
         }
 
-        for &local_idx in &other.map {
-            self.map.push(remap[local_idx]);
-        }
-
+        self.map
+            .extend(map.into_iter().map(|local_idx| remap[local_idx]));
         self
     }
 
     fn into_derep(self) -> Derep {
-        // Keep the integer per-position sum (deferred division, issue #23):
-        // consumers divide by the unique's count on demand. `qual_cnts` is
-        // redundant under exact-match dereplication (every read covers every
-        // position), so it equals the unique's count and we don't store it.
-        let quals: Vec<Vec<u32>> = self
-            .qual_sums
-            .iter()
-            .map(|sums| sums.iter().map(|&s| checked_qual_sum(s)).collect())
-            .collect();
-
-        let n = self.seq_order.len();
+        let PartialDerep {
+            seq_to_idx,
+            counts,
+            qual_sums,
+            map,
+        } = self;
+        let n = counts.len();
+        let mut seqs: Vec<Vec<u8>> = vec![Vec::new(); n];
+        for (seq, i) in seq_to_idx {
+            seqs[i] = seq;
+        }
 
         // Sort uniques by abundance descending, ties broken by sequence
         // (lexical, ascending) to match R `derepFastq`: its `qtables2` builds
@@ -199,30 +206,31 @@ impl PartialDerep {
         // disagreeing with R; the lexical tie-break closes the remaining gap
         // for equal-abundance uniques. (Total order on distinct sequences, so
         // sort stability is irrelevant.)
-        let order = abundance_order(&self.counts, &self.seq_order);
+        let order = abundance_order(&counts, &seqs);
 
-        // Apply the permutation to uniques and quals; remap each `map`
-        // entry from old → new index.
-        let mut new_seq_order: Vec<Vec<u8>> = Vec::with_capacity(n);
-        let mut new_counts: Vec<u64> = Vec::with_capacity(n);
-        let mut new_quals: Vec<Vec<u32>> = Vec::with_capacity(n);
+        // Apply the permutation, converting each unique's sums to the stored
+        // `u32` (deferred division, issue #23: consumers divide by the count)
+        // as it moves, so the `i64` and `u32` tables are never both whole.
+        let mut slots: Vec<Option<(Vec<u8>, Vec<i64>)>> =
+            seqs.into_iter().zip(qual_sums).map(Some).collect();
+        let mut uniques: Vec<(Vec<u8>, u64)> = Vec::with_capacity(n);
+        let mut quals: Vec<Vec<u32>> = Vec::with_capacity(n);
         let mut old_to_new: Vec<usize> = vec![0; n];
-        let seq_order_owned = self.seq_order;
-        let mut seq_iter: Vec<Option<Vec<u8>>> = seq_order_owned.into_iter().map(Some).collect();
-        let mut quals_iter: Vec<Option<Vec<u32>>> = quals.into_iter().map(Some).collect();
         for (new_idx, &old_idx) in order.iter().enumerate() {
             old_to_new[old_idx] = new_idx;
-            new_seq_order.push(seq_iter[old_idx].take().unwrap());
-            new_counts.push(self.counts[old_idx]);
-            new_quals.push(quals_iter[old_idx].take().unwrap());
+            let (seq, sums) = slots[old_idx].take().unwrap();
+            quals.push(
+                sums.into_iter()
+                    .map(|s| checked_qual_sum(s as f64))
+                    .collect(),
+            );
+            uniques.push((seq, counts[old_idx]));
         }
-        let map: Vec<usize> = self.map.into_iter().map(|i| old_to_new[i]).collect();
-
-        let uniques = new_seq_order.into_iter().zip(new_counts).collect();
+        let map: Vec<usize> = map.into_iter().map(|i| old_to_new[i]).collect();
 
         Derep {
             uniques,
-            quals: new_quals,
+            quals,
             map,
         }
     }
@@ -295,59 +303,77 @@ pub fn dereplicate_map<R: io::Read>(reader: R, verbose: bool) -> io::Result<Dere
 /// Records assigned to each thread per chunk — total chunk size scales with thread count.
 const RECORDS_PER_THREAD: usize = 10_000;
 
+/// Bases per chunk, whatever the thread count. A chunk's reads and its
+/// per-split accumulators are resident together, and each split of the
+/// parallel fold holds its own copy of every multi-copy unique it sees, so an
+/// uncapped chunk grows with both read length and threads: at 32 threads a
+/// ~4.4 kb sample was one 320k-read chunk (#334). Short reads never reach the
+/// cap (10k x 32 threads x 250 bp = 80M bases).
+const CHUNK_BASES_MAX: usize = 1 << 27;
+
 pub fn dereplicate<R: io::Read>(
     reader: R,
     phred_offset: u8,
     pool: &rayon::ThreadPool,
     verbose: bool,
 ) -> io::Result<Derep> {
-    let chunk_size = RECORDS_PER_THREAD * pool.current_num_threads();
+    dereplicate_chunked(
+        reader,
+        phred_offset,
+        pool,
+        verbose,
+        RECORDS_PER_THREAD * pool.current_num_threads(),
+        CHUNK_BASES_MAX,
+    )
+}
+
+/// [`dereplicate`] with the chunk limits passed in, so tests can force many
+/// chunk boundaries. Chunking never changes the output: chunks are merged in
+/// read order.
+fn dereplicate_chunked<R: io::Read>(
+    reader: R,
+    phred_offset: u8,
+    pool: &rayon::ThreadPool,
+    verbose: bool,
+    chunk_records: usize,
+    chunk_bases: usize,
+) -> io::Result<Derep> {
     let buf = BufReader::new(reader);
     let mut fastq_reader = fastq::io::Reader::new(buf);
     let mut overall = PartialDerep::new();
+    let mut eof = false;
 
-    loop {
+    while !eof {
         // Read a chunk sequentially — the reader is a stream and cannot be shared.
-        let mut chunk: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(chunk_size);
+        let mut chunk: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(chunk_records.min(1 << 16));
+        let mut bases = 0usize;
         let mut record = fastq::Record::default();
-        let mut error: Option<io::Error> = None;
 
-        for _ in 0..chunk_size {
-            match fastq_reader.read_record(&mut record) {
-                Ok(0) => break,
-                Ok(_) => chunk.push((record.sequence().to_vec(), record.quality_scores().to_vec())),
-                Err(e) => {
-                    error = Some(e);
-                    break;
-                }
+        while chunk.len() < chunk_records && bases < chunk_bases {
+            if fastq_reader.read_record(&mut record)? == 0 {
+                eof = true;
+                break;
             }
-        }
-
-        if let Some(e) = error {
-            return Err(e);
+            bases += record.sequence().len();
+            chunk.push((record.sequence().to_vec(), record.quality_scores().to_vec()));
         }
         if chunk.is_empty() {
             break;
         }
 
-        let done = chunk.len() < chunk_size;
-
-        // Dereplicate the chunk in parallel, then merge order-preserving into overall.
+        // Dereplicate the chunk in parallel, then merge order-preserving into
+        // overall. The reads are moved into the fold, not cloned.
         let partial = pool.install(|| {
             chunk
-                .par_iter()
+                .into_par_iter()
                 .fold(PartialDerep::new, |mut acc, (seq, qual)| {
-                    acc.add_record(seq.clone(), qual, phred_offset);
+                    acc.add_record(seq, &qual, phred_offset);
                     acc
                 })
                 .reduce(PartialDerep::new, PartialDerep::merge)
         });
 
         overall = overall.merge(partial);
-
-        if done {
-            break;
-        }
     }
 
     let derep = overall.into_derep();
@@ -728,5 +754,286 @@ mod tests {
         assert!(par.uniques.len() > 1_000 && par.uniques.len() < 50_000);
         assert_eq!(par.uniques.len(), ser.n_uniques);
         assert_eq!(par.map, ser.map);
+    }
+
+    /// The pre-#334 accumulator and `dereplicate`, kept verbatim (renamed) as
+    /// the reference the rewrite must reproduce byte for byte.
+    mod old {
+        use super::super::*;
+
+        /// Per-thread accumulator.  Can be merged in order to preserve read ordering.
+        struct OldPartial {
+            seq_order: Vec<Vec<u8>>,
+            seq_to_idx: HashMap<Vec<u8>, usize>,
+            counts: Vec<u64>,
+            qual_sums: Vec<Vec<f64>>,
+            qual_cnts: Vec<Vec<u64>>,
+            map: Vec<usize>,
+        }
+
+        impl OldPartial {
+            fn new() -> Self {
+                Self {
+                    seq_order: Vec::new(),
+                    seq_to_idx: HashMap::new(),
+                    counts: Vec::new(),
+                    qual_sums: Vec::new(),
+                    qual_cnts: Vec::new(),
+                    map: Vec::new(),
+                }
+            }
+
+            fn add_record(&mut self, seq: Vec<u8>, qual: &[u8], phred_offset: u8) {
+                let idx = match self.seq_to_idx.get(&seq) {
+                    Some(&i) => i,
+                    None => {
+                        let i = self.seq_order.len();
+                        self.seq_to_idx.insert(seq.clone(), i);
+                        self.seq_order.push(seq.clone());
+                        self.counts.push(0);
+                        self.qual_sums.push(Vec::new());
+                        self.qual_cnts.push(Vec::new());
+                        i
+                    }
+                };
+
+                self.counts[idx] += 1;
+                self.map.push(idx);
+
+                let sums = &mut self.qual_sums[idx];
+                let cnts = &mut self.qual_cnts[idx];
+                if qual.len() > sums.len() {
+                    sums.resize(qual.len(), 0.0);
+                    cnts.resize(qual.len(), 0);
+                }
+                for (j, &q) in qual.iter().enumerate() {
+                    sums[j] += (q as i16 - phred_offset as i16) as f64;
+                    cnts[j] += 1;
+                }
+            }
+
+            /// Merge `other` (which covers reads that come *after* `self`) into `self`.
+            /// `other`'s local indices are remapped into `self`'s index space so that
+            /// the combined `map` remains in correct read order.
+            fn merge(mut self, other: OldPartial) -> OldPartial {
+                let mut remap = vec![0usize; other.seq_order.len()];
+
+                for (i, seq) in other.seq_order.iter().enumerate() {
+                    let idx = if let Some(&j) = self.seq_to_idx.get(seq) {
+                        // Sequence already known — accumulate quality and count.
+                        let sums = &mut self.qual_sums[j];
+                        let cnts = &mut self.qual_cnts[j];
+                        let osums = &other.qual_sums[i];
+                        let ocnts = &other.qual_cnts[i];
+                        if osums.len() > sums.len() {
+                            sums.resize(osums.len(), 0.0);
+                            cnts.resize(ocnts.len(), 0);
+                        }
+                        for k in 0..osums.len() {
+                            sums[k] += osums[k];
+                            cnts[k] += ocnts[k];
+                        }
+                        self.counts[j] += other.counts[i];
+                        j
+                    } else {
+                        let j = self.seq_order.len();
+                        self.seq_to_idx.insert(seq.clone(), j);
+                        self.seq_order.push(seq.clone());
+                        self.counts.push(other.counts[i]);
+                        self.qual_sums.push(other.qual_sums[i].clone());
+                        self.qual_cnts.push(other.qual_cnts[i].clone());
+                        j
+                    };
+                    remap[i] = idx;
+                }
+
+                for &local_idx in &other.map {
+                    self.map.push(remap[local_idx]);
+                }
+
+                self
+            }
+
+            fn into_derep(self) -> Derep {
+                // Keep the integer per-position sum (deferred division, issue #23):
+                // consumers divide by the unique's count on demand. `qual_cnts` is
+                // redundant under exact-match dereplication (every read covers every
+                // position), so it equals the unique's count and we don't store it.
+                let quals: Vec<Vec<u32>> = self
+                    .qual_sums
+                    .iter()
+                    .map(|sums| sums.iter().map(|&s| checked_qual_sum(s)).collect())
+                    .collect();
+
+                let n = self.seq_order.len();
+
+                // Sort uniques by abundance descending, ties broken by sequence
+                // (lexical, ascending) to match R `derepFastq`: its `qtables2` builds
+                // uniques in lexical order, then a stable `order(decreasing=TRUE)`
+                // leaves equal-count uniques in that lexical order. The downstream
+                // DADA2 algorithm assumes this ordering when traversing raws — the
+                // most-abundant raw lands at index 0 so the cluster-0 center is both
+                // the most abundant and the lowest-indexed eligible raw. Issue #4
+                // traced part of the over-budding to our previous first-seen ordering
+                // disagreeing with R; the lexical tie-break closes the remaining gap
+                // for equal-abundance uniques. (Total order on distinct sequences, so
+                // sort stability is irrelevant.)
+                let order = abundance_order(&self.counts, &self.seq_order);
+
+                // Apply the permutation to uniques and quals; remap each `map`
+                // entry from old → new index.
+                let mut new_seq_order: Vec<Vec<u8>> = Vec::with_capacity(n);
+                let mut new_counts: Vec<u64> = Vec::with_capacity(n);
+                let mut new_quals: Vec<Vec<u32>> = Vec::with_capacity(n);
+                let mut old_to_new: Vec<usize> = vec![0; n];
+                let seq_order_owned = self.seq_order;
+                let mut seq_iter: Vec<Option<Vec<u8>>> =
+                    seq_order_owned.into_iter().map(Some).collect();
+                let mut quals_iter: Vec<Option<Vec<u32>>> = quals.into_iter().map(Some).collect();
+                for (new_idx, &old_idx) in order.iter().enumerate() {
+                    old_to_new[old_idx] = new_idx;
+                    new_seq_order.push(seq_iter[old_idx].take().unwrap());
+                    new_counts.push(self.counts[old_idx]);
+                    new_quals.push(quals_iter[old_idx].take().unwrap());
+                }
+                let map: Vec<usize> = self.map.into_iter().map(|i| old_to_new[i]).collect();
+
+                let uniques = new_seq_order.into_iter().zip(new_counts).collect();
+
+                Derep {
+                    uniques,
+                    quals: new_quals,
+                    map,
+                }
+            }
+        }
+
+        /// Records assigned to each thread per chunk — total chunk size scales with thread count.
+        const OLD_RECORDS_PER_THREAD: usize = 10_000;
+
+        pub(super) fn dereplicate<R: io::Read>(
+            reader: R,
+            phred_offset: u8,
+            pool: &rayon::ThreadPool,
+            verbose: bool,
+        ) -> io::Result<Derep> {
+            let chunk_size = OLD_RECORDS_PER_THREAD * pool.current_num_threads();
+            let buf = BufReader::new(reader);
+            let mut fastq_reader = fastq::io::Reader::new(buf);
+            let mut overall = OldPartial::new();
+
+            loop {
+                // Read a chunk sequentially — the reader is a stream and cannot be shared.
+                let mut chunk: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(chunk_size);
+                let mut record = fastq::Record::default();
+                let mut error: Option<io::Error> = None;
+
+                for _ in 0..chunk_size {
+                    match fastq_reader.read_record(&mut record) {
+                        Ok(0) => break,
+                        Ok(_) => chunk
+                            .push((record.sequence().to_vec(), record.quality_scores().to_vec())),
+                        Err(e) => {
+                            error = Some(e);
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(e) = error {
+                    return Err(e);
+                }
+                if chunk.is_empty() {
+                    break;
+                }
+
+                let done = chunk.len() < chunk_size;
+
+                // Dereplicate the chunk in parallel, then merge order-preserving into overall.
+                let partial = pool.install(|| {
+                    chunk
+                        .par_iter()
+                        .fold(OldPartial::new, |mut acc, (seq, qual)| {
+                            acc.add_record(seq.clone(), qual, phred_offset);
+                            acc
+                        })
+                        .reduce(OldPartial::new, OldPartial::merge)
+                });
+
+                overall = overall.merge(partial);
+
+                if done {
+                    break;
+                }
+            }
+
+            let derep = overall.into_derep();
+            if verbose {
+                eprintln!(
+                    "[derep] {} raw sequences -> {} unique sequences",
+                    derep.map.len(),
+                    derep.uniques.len()
+                );
+            }
+            Ok(derep)
+        }
+    }
+
+    /// Random FASTQ: a pool of distinct sequences of varied length drawn with a
+    /// skewed abundance (many singletons, some deep uniques), and qualities
+    /// that include characters below `phred_offset` (negative scores).
+    fn random_fastq(seed: u64, n_reads: usize, n_seqs: usize) -> Vec<u8> {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+        let pool: Vec<Vec<u8>> = (0..n_seqs)
+            .map(|_| {
+                let len = rng.gen_range(1..300);
+                (0..len).map(|_| b"ACGT"[rng.gen_range(0..4)]).collect()
+            })
+            .collect();
+        let mut fq = Vec::new();
+        for i in 0..n_reads {
+            // Square of a uniform draw: low indices are drawn far more often.
+            let u: f64 = rng.gen_range(0.0..1.0);
+            let seq = &pool[((u * u) * n_seqs as f64) as usize];
+            let qual: Vec<u8> = (0..seq.len()).map(|_| rng.gen_range(b'!'..=b'~')).collect();
+            fq.extend_from_slice(format!("@r{i}\n").as_bytes());
+            fq.extend_from_slice(seq);
+            fq.extend_from_slice(b"\n+\n");
+            fq.extend_from_slice(&qual);
+            fq.push(b'\n');
+        }
+        fq
+    }
+
+    /// The #334 rewrite (integer sums, move-merges, one sequence copy, base
+    /// cap on chunks) must give the old output exactly: uniques, counts,
+    /// quality sums and map, across thread counts, chunk limits that force
+    /// many boundaries, and offsets that put qualities below zero.
+    #[test]
+    fn rewrite_matches_pre_334_derep() {
+        for (seed, n_reads, n_seqs) in [(1, 0, 1), (2, 1, 1), (3, 5_000, 4_000), (4, 30_000, 600)] {
+            let fq = random_fastq(seed, n_reads, n_seqs);
+            for offset in [33u8, 64] {
+                for threads in [1, 2, 4, 7] {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    let want = old::dereplicate(&fq[..], offset, &pool, false).unwrap();
+                    let full = dereplicate(&fq[..], offset, &pool, false).unwrap();
+                    let tiny =
+                        dereplicate_chunked(&fq[..], offset, &pool, false, 97, 5_000).unwrap();
+                    for got in [&full, &tiny] {
+                        assert_eq!(
+                            got.uniques, want.uniques,
+                            "seed {seed} t{threads} o{offset}"
+                        );
+                        assert_eq!(got.quals, want.quals, "seed {seed} t{threads} o{offset}");
+                        assert_eq!(got.map, want.map, "seed {seed} t{threads} o{offset}");
+                    }
+                }
+            }
+        }
     }
 }
