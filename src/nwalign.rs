@@ -548,19 +548,13 @@ pub fn align_ends_with_buf(
     ends: EndModel,
     buf: &mut AlignBuffers,
 ) {
-    align_linear_banded::<false>(s1, s2, match_score, mismatch, gap_p, gap_p, band, ends, buf);
+    align_linear_antidiag::<false>(s1, s2, match_score, mismatch, gap_p, gap_p, band, ends, buf);
 }
 
-/// The linear-gap scalar kernel behind [`align_ends_with_buf`] and, with
-/// `HOMO`, [`align_endsfree_homo_with_buf`]: gaps consuming a base inside a
-/// homopolymer run cost `homo_gap_p`. `HOMO` is a const so the plain kernel
-/// carries no per-cell mask test.
-///
-/// Scores live in two rolling rows and traceback pointers in [`BandRows`], so
-/// a call touches `O(len1 * band)` cells rather than clearing and filling an
-/// `(len1 + 1) x (len2 + 1)` matrix (#21). The recurrence, tie order and
-/// `BAND_SENTINEL` neighbours are those of the full-matrix kernel, so the
-/// alignment is byte-identical to it (`scalar_reference`).
+/// The row-sweep form of [`align_linear_antidiag`], kept for the benchmark.
+/// Scores live in two rolling rows and traceback pointers in [`BandRows`]; each
+/// cell waits on its left neighbour, so a row does not vectorize.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn align_linear_banded<const HOMO: bool>(
     s1: &[u8],
@@ -693,6 +687,7 @@ fn align_linear_banded<const HOMO: bool>(
 /// kernels. The edges are implicit (row 0 moves left, column 0 moves up). An
 /// out-of-band cell reads 0, as the cleared full matrix did, so a traceback
 /// that strays outside the band panics instead of following a stale pointer.
+#[cfg(test)]
 #[inline(always)]
 fn banded_pointer(p: &[u8], rows: &BandRows, i: usize, j: usize) -> u8 {
     if i == 0 {
@@ -704,6 +699,340 @@ fn banded_pointer(p: &[u8], rows: &BandRows, i: usize, j: usize) -> u8 {
     } else {
         0
     }
+}
+
+/// Anti-diagonal layout of the band (#21). Anti-diagonal `d` holds the in-band
+/// cells `(i, d - i)` for `i` in `lo(d)..=hi(d)`, at offset `i - lo(d)` of a
+/// slot of `width` cells. The band is that of [`BandRows`]:
+/// `-lband <= j - i <= rband`. With `band < 0` the band is the whole matrix.
+#[derive(Clone, Copy)]
+struct BandDiags {
+    lband: usize,
+    rband: usize,
+    len1: usize,
+    len2: usize,
+    width: usize,
+}
+
+impl BandDiags {
+    fn new(len1: usize, len2: usize, band: i32) -> Self {
+        let (lband, rband) = if band >= 0 {
+            let (l, r) = band_adjust(len1, len2, band);
+            (l as usize, r as usize)
+        } else {
+            (len1, len2)
+        };
+        // At most (lband + rband) / 2 + 1 band cells share an anti-diagonal,
+        // and never more than the shorter side of the matrix.
+        let width = ((lband + rband) / 2 + 1).min(len1.min(len2) + 1);
+        Self {
+            lband,
+            rband,
+            len1,
+            len2,
+            width,
+        }
+    }
+
+    /// First in-band row on anti-diagonal `d`: `j <= len2`, `j - i <= rband`.
+    #[inline(always)]
+    fn lo(&self, d: usize) -> usize {
+        d.saturating_sub(self.len2)
+            .max(d.saturating_sub(self.rband).div_ceil(2))
+    }
+
+    /// Last in-band row on anti-diagonal `d`: `i <= len1`, `j >= 0`,
+    /// `i - j <= lband`. Below `lo(d)` when the diagonal holds no band cell
+    /// (a band of even total width skips every other diagonal).
+    #[inline(always)]
+    fn hi(&self, d: usize) -> usize {
+        self.len1.min(d).min((d + self.lband) / 2)
+    }
+
+    /// Cells of the pointer matrix in this layout.
+    fn cells(&self) -> usize {
+        (self.len1 + self.len2 + 1) * self.width
+    }
+
+    /// Traceback pointer of `(i, j)`. The edges are implicit (row 0 moves left,
+    /// column 0 moves up). An out-of-band cell reads 0, as the cleared full
+    /// matrix did, so a traceback that strays outside the band panics instead
+    /// of following a stale pointer.
+    #[inline(always)]
+    fn pointer(&self, p: &[u8], i: usize, j: usize) -> u8 {
+        let d = i + j;
+        let lo = self.lo(d);
+        if i == 0 {
+            2
+        } else if j == 0 {
+            3
+        } else if i >= lo && i <= self.hi(d) {
+            p[d * self.width + i - lo]
+        } else {
+            0
+        }
+    }
+}
+
+/// One NW cell from its penalised neighbours: the score, and the traceback
+/// pointer with ties preferring up (3), then left (2), then diagonal (1).
+/// Branch-free, so a run of cells vectorizes.
+#[inline(always)]
+fn nw_cell(up: i32, left: i32, diag: i32) -> (i32, u8) {
+    let side = left.max(diag);
+    let ptr = if up >= side {
+        3
+    } else {
+        1 + (left >= diag) as u8
+    };
+    (up.max(side), ptr)
+}
+
+/// The linear-gap scalar kernel behind [`align_ends_with_buf`] and, with
+/// `HOMO`, [`align_endsfree_homo_with_buf`]: gaps consuming a base inside a
+/// homopolymer run cost `homo_gap_p`. `HOMO` is a const so the plain kernel
+/// carries no per-cell mask test.
+///
+/// Fills the band one anti-diagonal at a time (#21). The cells of an
+/// anti-diagonal depend only on the two before it, so a run of them has no
+/// serial dependency and vectorizes, where a row sweep waits on each left
+/// neighbour. Scores live in three rolling slots indexed by row `i`, pointers in
+/// [`BandDiags`]. Each cell's score and pointer are a function of its three
+/// neighbours alone, so the fill order cannot change them: the recurrence, tie
+/// order and `BAND_SENTINEL` neighbours are those of the full-matrix kernel and
+/// the alignment is byte-identical to it (`scalar_reference`).
+///
+/// Runs the AVX2 build when [`crate::simd::avx2`] allows it.
+#[allow(clippy::too_many_arguments)]
+fn align_linear_antidiag<const HOMO: bool>(
+    s1: &[u8],
+    s2: &[u8],
+    match_score: i32,
+    mismatch: i32,
+    gap_p: i32,
+    homo_gap_p: i32,
+    band: i32,
+    ends: EndModel,
+    buf: &mut AlignBuffers,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2() {
+        // SAFETY: `simd::avx2` is true only when the CPU has AVX2.
+        unsafe {
+            align_linear_antidiag_avx2::<HOMO>(
+                s1,
+                s2,
+                match_score,
+                mismatch,
+                gap_p,
+                homo_gap_p,
+                band,
+                ends,
+                buf,
+            )
+        };
+        return;
+    }
+    align_linear_antidiag_body::<HOMO>(
+        s1,
+        s2,
+        match_score,
+        mismatch,
+        gap_p,
+        homo_gap_p,
+        band,
+        ends,
+        buf,
+    );
+}
+
+/// [`align_linear_antidiag`] compiled with AVX2.
+///
+/// # Safety
+/// The CPU must support AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn align_linear_antidiag_avx2<const HOMO: bool>(
+    s1: &[u8],
+    s2: &[u8],
+    match_score: i32,
+    mismatch: i32,
+    gap_p: i32,
+    homo_gap_p: i32,
+    band: i32,
+    ends: EndModel,
+    buf: &mut AlignBuffers,
+) {
+    align_linear_antidiag_body::<HOMO>(
+        s1,
+        s2,
+        match_score,
+        mismatch,
+        gap_p,
+        homo_gap_p,
+        band,
+        ends,
+        buf,
+    );
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn align_linear_antidiag_body<const HOMO: bool>(
+    s1: &[u8],
+    s2: &[u8],
+    match_score: i32,
+    mismatch: i32,
+    gap_p: i32,
+    homo_gap_p: i32,
+    band: i32,
+    ends: EndModel,
+    buf: &mut AlignBuffers,
+) {
+    let (begin_free, end_free) = ends.free_ends();
+    let len1 = s1.len();
+    let len2 = s2.len();
+    let diags = BandDiags::new(len1, len2, band);
+    let width = diags.width;
+    // A slot spans rows 0..=len1 and one past, for the sentinel below hi.
+    let slot = len1 + 2;
+
+    if HOMO {
+        homopolymer_mask_into(s1, &mut buf.homo1);
+        homopolymer_mask_into(s2, &mut buf.homo2);
+    }
+    if buf.d32.len() < 3 * slot {
+        buf.d32.resize(3 * slot, 0);
+    }
+    reset_pointers(&mut buf.p32, diags.cells());
+    {
+        let homo1: &[bool] = if HOMO { &buf.homo1[..len1] } else { &[] };
+        let homo2: &[bool] = if HOMO { &buf.homo2[..len2] } else { &[] };
+        // Gap cost of consuming s1[i - 1] (up) or s2[j - 1] (left).
+        let g1 = |i: usize| {
+            if HOMO && homo1[i - 1] {
+                homo_gap_p
+            } else {
+                gap_p
+            }
+        };
+        let g2 = |j: usize| {
+            if HOMO && homo2[j - 1] {
+                homo_gap_p
+            } else {
+                gap_p
+            }
+        };
+        let p = &mut buf.p32[..diags.cells()];
+        // Slots in DP order, `[d - 2, d - 1, d]`; rotating left by one after
+        // each anti-diagonal relabels them for the next.
+        let (sa, rest) = buf.d32[..3 * slot].split_at_mut(slot);
+        let (sb, sc) = rest.split_at_mut(slot);
+        let mut slots: [&mut [i32]; 3] = [sa, sb, sc];
+
+        // Anti-diagonal 0 is the origin. No cell reads its sentinels: the
+        // first interior cell, (1, 1), reads only its (0, 0) diagonal.
+        slots[1][0] = 0;
+        // The leading-gap edges, free or penalised (#289): (0, d) and (d, 0).
+        let (mut top, mut side) = (0i32, 0i32);
+        for d in 1..=len1 + len2 {
+            if !begin_free {
+                if d <= len2 {
+                    top += g2(d);
+                }
+                if d <= len1 {
+                    side += g1(d);
+                }
+            }
+            let (lo, hi) = (diags.lo(d), diags.hi(d));
+            let [prev2, prev, cur] = &mut slots;
+            if lo == 0 {
+                cur[0] = top;
+            }
+            if hi == d {
+                cur[d] = side;
+            }
+            let prow = &mut p[d * width..(d + 1) * width];
+            // Interior cells, i in a..=b. The two end-free cells, the last
+            // column (j == len2, up is free) at i == a and the last row
+            // (i == len1, left is free) at i == b, are taken apart so the run
+            // between them has uniform penalties.
+            let a = lo.max(1);
+            let b = hi.min(d - 1);
+            if a <= b {
+                let first_free = end_free && d - a == len2;
+                let last_free = end_free && b == len1;
+                let edge_cell = |i: usize, prev: &[i32], prev2: &[i32]| {
+                    let j = d - i;
+                    let left = if end_free && i == len1 {
+                        prev[i]
+                    } else {
+                        prev[i] + g2(j)
+                    };
+                    let up = if end_free && j == len2 {
+                        prev[i - 1]
+                    } else {
+                        prev[i - 1] + g1(i)
+                    };
+                    let sc = if s1[i - 1] == s2[j - 1] {
+                        match_score
+                    } else {
+                        mismatch
+                    };
+                    nw_cell(up, left, prev2[i - 1] + sc)
+                };
+                if first_free {
+                    (cur[a], prow[a - lo]) = edge_cell(a, prev, prev2);
+                }
+                if last_free && (b != a || !first_free) {
+                    (cur[b], prow[b - lo]) = edge_cell(b, prev, prev2);
+                }
+                let ra = a + first_free as usize;
+                let rb = b - last_free as usize;
+                if ra <= rb {
+                    // Cell i reads up = prev[i - 1], left = prev[i] and
+                    // diagonal = prev2[i - 1]; s1 runs forward and s2 backward
+                    // along the anti-diagonal.
+                    let n = rb + 1 - ra;
+                    let ups = &prev[ra - 1..ra - 1 + n];
+                    let lefts = &prev[ra..ra + n];
+                    let diag_in = &prev2[ra - 1..ra - 1 + n];
+                    let a1 = &s1[ra - 1..ra - 1 + n];
+                    let b2 = &s2[d - rb - 1..d - rb - 1 + n];
+                    let out = &mut cur[ra..ra + n];
+                    let pout = &mut prow[ra - lo..ra - lo + n];
+                    for k in 0..n {
+                        let i = ra + k;
+                        let sc = if a1[k] == b2[n - 1 - k] {
+                            match_score
+                        } else {
+                            mismatch
+                        };
+                        (out[k], pout[k]) =
+                            nw_cell(ups[k] + g1(i), lefts[k] + g2(d - i), diag_in[k] + sc);
+                    }
+                }
+            }
+            // Out-of-band neighbours the next anti-diagonal reads: up of its
+            // first cell and left of its last.
+            if lo >= 1 {
+                cur[lo - 1] = BAND_SENTINEL;
+            }
+            if hi < len1 {
+                cur[hi + 1] = BAND_SENTINEL;
+            }
+            slots.rotate_left(1);
+        }
+    }
+    let p = &buf.p32[..diags.cells()];
+    traceback_into(
+        |i, j| diags.pointer(p, i, j),
+        s1,
+        s2,
+        &mut buf.al0,
+        &mut buf.al1,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1364,7 +1693,7 @@ pub fn align_endsfree_homo_with_buf(
     params: &AlignParams,
     buf: &mut AlignBuffers,
 ) {
-    align_linear_banded::<true>(
+    align_linear_antidiag::<true>(
         s1,
         s2,
         params.match_score,
@@ -6258,11 +6587,11 @@ pub(crate) mod scalar_reference {
         affine_matches(true);
     }
 
-    /// Time per alignment, full-matrix reference vs banded scalar, with the
-    /// vectorized kernel for scale where it applies (<= 3500 bp), on N threads
-    /// at once. The full-matrix cost is memory traffic, so the gap should widen
-    /// with threads until bandwidth saturates; take the ladder to the node's
-    /// core count:
+    /// Time per alignment on N threads at once: full-matrix reference, banded
+    /// row sweep, banded anti-diagonal sweep (production), and the vectorized
+    /// kernel for scale where it applies (<= 3500 bp). The full-matrix cost is
+    /// memory traffic, so its gap widens with threads until bandwidth
+    /// saturates; take the ladder to the node's core count:
     ///
     ///     DADA2RS_BENCH_THREADS=1,8,24,48 just test --lib -- --ignored bench_banded_scalar --nocapture
     #[test]
@@ -6284,8 +6613,8 @@ pub(crate) mod scalar_reference {
             println!("  {label}");
             for &nthreads in &ladder {
                 let mut out = Vec::new();
-                for arm in 0..3 {
-                    if arm == 2 && len > VECTORIZED_MAX_LEN {
+                for arm in 0..4 {
+                    if arm == 3 && len > VECTORIZED_MAX_LEN {
                         out.push(f64::NAN);
                         continue;
                     }
@@ -6316,7 +6645,18 @@ pub(crate) mod scalar_reference {
                                             EndModel::EndsFree,
                                             buf,
                                         ),
-                                        1 => align_ends_with_buf(
+                                        1 => align_linear_banded::<false>(
+                                            &s1,
+                                            &s2,
+                                            5,
+                                            -4,
+                                            -8,
+                                            -8,
+                                            band,
+                                            EndModel::EndsFree,
+                                            buf,
+                                        ),
+                                        2 => align_ends_with_buf(
                                             &s1,
                                             &s2,
                                             5,
@@ -6344,12 +6684,13 @@ pub(crate) mod scalar_reference {
                     out.push(ns);
                 }
                 println!(
-                    "    {nthreads:>2} thread(s): full-matrix {:>10.0} ns  banded {:>9.0} ns ({:>5.1}x)  vectorized {:>8.0} ns  banded/vec {:.2}",
+                    "    {nthreads:>2} thread(s): full {:>10.0} ns  rows {:>9.0} ns  antidiag {:>9.0} ns (rows/antidiag {:>4.2}x)  vec {:>8.0} ns  antidiag/vec {:.2}",
                     out[0],
                     out[1],
-                    out[0] / out[1],
                     out[2],
-                    out[1] / out[2]
+                    out[1] / out[2],
+                    out[3],
+                    out[2] / out[3]
                 );
             }
         }
