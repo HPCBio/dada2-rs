@@ -8,7 +8,7 @@ use filter_trim::{
     FilterParams, PairedFiles, WriteOptions, filter_paired, filter_single, read_fasta_first_seq,
 };
 use misc::Tagged;
-use remove_primers::{RemovePrimersParams, iupac_reverse_complement, remove_primers};
+use remove_primers::{Anchor, RemovePrimersParams, iupac_reverse_complement, remove_primers};
 use serde::Serialize;
 
 use super::common::fastq_stem;
@@ -17,8 +17,10 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
     let cli::RemovePrimersArgs {
         input,
         fout,
+        unanchored_out,
         sample_name,
         primer_fwd,
+        anchor,
         primer_rev,
         rc_primer_rev,
         max_mismatch,
@@ -102,8 +104,25 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
             ),
         ));
     }
+    // clap requires --primer-fwd unless --anchor is given.
+    let primer_fwd = primer_fwd.unwrap_or_default().into_bytes();
+    let anchored = !anchor.is_empty();
+    // In orient-only mode nothing is trimmed, so primers are sites like any
+    // other: both vote in their sense-strand form (#411).
+    let anchors: Vec<Anchor> = if anchored {
+        anchor
+            .iter()
+            .map(|a| a.as_bytes())
+            .chain((!primer_fwd.is_empty()).then_some(primer_fwd.as_slice()))
+            .chain(primer_rev_bytes.as_deref())
+            .map(Anchor::new)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let params = RemovePrimersParams {
-        primer_fwd: primer_fwd.into_bytes(),
+        anchors,
+        primer_fwd,
         primer_rev: primer_rev_bytes,
         max_mismatch,
         allow_indels,
@@ -113,7 +132,15 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
         filter_params,
     };
     let sample = sample_name.unwrap_or_else(|| fastq_stem(&input));
-    let stats = remove_primers(&input, &fout, &params, compress, threads, verbose)?;
+    let stats = remove_primers(
+        &input,
+        &fout,
+        unanchored_out.as_deref(),
+        &params,
+        compress,
+        threads,
+        verbose,
+    )?;
 
     #[derive(Serialize)]
     struct RemovePrimersOutput {
@@ -123,6 +150,13 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
         reads_reoriented: u64,
         #[serde(skip_serializing_if = "is_zero")]
         reads_filter_fail: u64,
+        // Orient-only mode only, so primer-mode output keeps its shape.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reads_unanchored: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reads_tied: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reads_discordant: Option<u64>,
     }
     fn is_zero(v: &u64) -> bool {
         *v == 0
@@ -135,6 +169,9 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
             reads_out: stats.reads_out,
             reads_reoriented: stats.reads_reoriented,
             reads_filter_fail: stats.reads_filter_fail,
+            reads_unanchored: anchored.then_some(stats.reads_unanchored),
+            reads_tied: anchored.then_some(stats.reads_tied),
+            reads_discordant: anchored.then_some(stats.reads_discordant),
         },
     );
     let json = if compact {
