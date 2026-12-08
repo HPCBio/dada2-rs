@@ -3,8 +3,8 @@
 Development scripts for the experimental indel-aware λ. They are not installed
 and not part of the CLI; user-facing pieces live in `scripts/plot_indel_errors.R`,
 `scripts/flag_artifacts.py` (the post-denoising flagger) and
-`examples/external_indel_fit/`. Truth sets come from `dev/insilico_pcr.py`,
-which stays in `dev/` because it serves every mock (#166).
+`examples/external_indel_fit/`. Truth sets come from `dev/truth/insilico_pcr.py`
+(see `dev/truth/README.md`), which serves every mock (#166).
 
 | Script | Purpose |
 | --- | --- |
