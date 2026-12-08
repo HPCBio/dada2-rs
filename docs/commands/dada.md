@@ -90,6 +90,11 @@ but 4 breaks; on PacBio HiFi it cannot drop from 32 at all — 32 → 16 already
 changes the ASV set. See
 [Band size & platform defaults](../findings/band-size-platform-defaults.md).
 
+Pairs with a sequence over 3,500 bp take a scalar kernel instead of the
+vectorized one. For amplicons that long, see
+[Long amplicons](../findings/long-amplicons.md): k = 7 and band 32 hold at
+~4.4 kb, and the default model absorbs alleles that differ only by indels.
+
 **`--gap-p`** — gap penalty, R's `GAP_PENALTY` (default −8).
 
 **`--homo-gap-p`** — homopolymer-run gap penalty, R's

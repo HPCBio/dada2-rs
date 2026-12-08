@@ -410,3 +410,9 @@ reader benefit. Three homes, and only three:
   16/32 Illumina/HiFi band default is vindicated; the two platforms fail
   band-tightening through opposite mechanisms, so a single global band would be
   wrong.
+- [Long amplicons: the ~4.4 kb rrn operon](long-amplicons.md) — reads over
+  3,500 bp now denoise at practical cost: 19.5 min of dada for 16 PacBio
+  samples at k = 7, with band 32 unchanged. The limit that remains is the error
+  model, not the aligner: the default absorbs alleles that differ from their
+  parent only by indels (0 of 72 spiked variants recovered, and 44 ITS alleles
+  merged on the full run).
