@@ -47,7 +47,8 @@ minor versions may carry breaking changes).
   variants), and optionally removes them or merges them into their parent.
   Template-damage classes, `deamination` (C>T/G>A) and `oxidation` (G>T/C>A),
   are highly experimental: flagged by default, acted on only with
-  `--include-damage`. See
+  `--include-damage`. Tracking ignores samples where the candidate would fall
+  below what the denoiser called at the same site (`--min-expected`). See
   [Artifact flagging](docs/scripts/flagging.md).
 - `--gap-open-p` (Experimental) on `learn-errors`, `errors-from-sample`,
   `dada`, `dada-pooled` and `dada-pseudo` (#309): affine gaps, a gap of length
