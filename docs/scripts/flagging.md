@@ -42,6 +42,18 @@ its parent. A candidate that varies independently of its parent (dispersion
 above 10, or any such orphan sample) is a `real-candidate` whatever else holds.
 A single-sample table has no tracking evidence.
 
+A sample with the parent but not the candidate counts only if the candidate, at
+the fraction it shows where it was called, would have had at least as many
+reads there as the denoiser called for any other candidate at the same edit
+site. Below that, the zero reflects what the denoiser can call, not the
+template. The floor needs at least three such candidates; with fewer, or for
+damage candidates, every such sample counts unless `--min-expected` sets a
+floor. On the PRJEB72454 operon run (#291) this moved 17 candidates from
+`real-candidate` to `artifact`, 9 of them at the C×5 homopolymer hotspot and 8
+at two other recurring sites. Each had been called in one community and
+missed in the other, where it would have had 11–96 reads against site floors
+of 82–154.
+
 Both damage classes are a damaged template base that PCR copies faithfully, so
 the molecule's reads carry the change at high quality and the denoiser
 correctly keeps it apart. Cytosine deaminates to uracil, read as C>T; guanine
@@ -81,7 +93,7 @@ One TSV row per candidate, most abundant first:
 | `label` | as above |
 | `reads`, `parent_reads`, `fold` | totals over all samples, and their ratio |
 | `frac` | candidate / (candidate + parent), pooled over samples |
-| `samples`, `dispersion`, `orphans` | tracking: samples with either, Pearson dispersion, samples with ≥2 candidate reads and no parent |
+| `samples`, `dispersion`, `orphans` | tracking: samples that count (see above), Pearson dispersion, samples with ≥2 candidate reads and no parent |
 | `edits` | edited bases from the parent |
 | `evidence` | per edit: change, context, recurrence (`recur=`) and context rate (`ctx=`); for damage, substitution, position, context, class and `siblings=` |
 | `parent`, `sequence` | the two sequences |
@@ -98,6 +110,7 @@ A summary line on stderr counts each label and its reads.
 | `--max-ratio` | 4 | how far above a recurring or context fraction an edit is still explained |
 | `--pair-window` | 10 | edits of opposite sign this close are a substitution, not slippage, so not a candidate |
 | `--min-unexplained` | 0.1 | fraction above which an edit with no context evidence is `real-candidate` |
+| `--min-expected` | 0 | tracking floor in reads, for every candidate; 0 takes it from other candidates at the same site |
 | `--damage-max-frac` | 0.005 | highest fraction of its parent for a damage candidate |
 | `--damage-min-siblings` | 3 | candidates of one class and parent, itself included, needed to call the class |
 | `--include-damage` | off | `--action remove` or `merge` also acts on `deamination` and `oxidation` |

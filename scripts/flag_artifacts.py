@@ -9,7 +9,10 @@ the evidence that separates the two lies across the run:
 
   tracking     an artifact is drawn from its parent's molecules, so it is a
                near-constant fraction of the parent in every sample (Pearson
-               dispersion ~1, no samples with the variant but not the parent)
+               dispersion ~1, no samples with the variant but not the parent);
+               a sample without the variant is left out when the variant
+               would have had fewer reads there than the denoiser called for
+               any other candidate at the same site (--min-expected)
   recurrence   an edit in the same direction at the same site (base, run
                length and context) recurs in other, unrelated parents at a
                similar or higher fraction; edit size is ignored, so a double
@@ -74,7 +77,7 @@ Outputs: --out TSV, one row per candidate. With --out-seqtab, a table with
 
 Usage:
   flag_artifacts.py nochim.json --out flags.tsv [--rates hp_runs.tsv]
-      [--context 6] [--min-fold 4] [--max-ratio 4] [--max-edits 2]
+      [--context 6] [--min-fold 4] [--max-ratio 4] [--max-edits 2] [--min-expected 0]
       [--damage-max-frac 0.005] [--damage-min-siblings 3]
       [--action flag|remove|merge --out-seqtab filtered.json [--include-damage]]
 
@@ -115,8 +118,20 @@ def runs(seq: str) -> list[tuple[str, int, int]]:
     return out
 
 
-def tracking(v: list[int], p: list[int]) -> dict:
-    pairs = [(x, y) for x, y in zip(v, p) if x + y > 0]
+def tracking(v: list[int], p: list[int], floor: float = 0) -> dict:
+    """Pearson dispersion of the variant's fraction of variant + parent across
+    samples. A sample with the parent but not the variant counts only if the
+    variant, at the fraction it shows where it was called, would have had at
+    least `floor` reads there: below what the denoiser calls, a zero is not
+    evidence that the variant varies independently (#291)."""
+    called = [(x, y) for x, y in zip(v, p) if x > 0]
+    f_obs = sum(x for x, _ in called) / sum(x + y for x, y in called) if called else 0.0
+
+    def informative(x, y):
+        if x > 0 or floor <= 0:
+            return x + y > 0
+        return y > 0 and f_obs < 1 and y * f_obs / (1 - f_obs) >= floor
+    pairs = [(x, y) for x, y in zip(v, p) if informative(x, y)]
     nv, tot = sum(x for x, _ in pairs), sum(x + y for x, y in pairs)
     frac = nv / tot if tot else 0.0
     chi2 = sum((x - (x + y) * frac) ** 2 / ((x + y) * frac * (1 - frac))
@@ -193,6 +208,10 @@ def one_substitution_pairs(seqs: list[str]) -> list[tuple[str, str, int]]:
     return out
 
 
+# Other candidates at a site needed before their smallest count is trusted as
+# the tracking floor; with fewer, two candidates set each other's floor.
+MIN_FLOOR_SIBLINGS = 3
+
 DAMAGE = {("C", "T"): "deamination", ("G", "A"): "deamination",
           ("G", "T"): "oxidation", ("C", "A"): "oxidation"}
 
@@ -230,6 +249,9 @@ def main() -> None:
     ap.add_argument("--min-exact", type=int, default=300, help="--rates rows: minimum error-free parent reads")
     ap.add_argument("--min-unexplained", type=float, default=0.1,
                     help="fraction above which an edit without context evidence counts as real")
+    ap.add_argument("--min-expected", type=float, default=0,
+                    help="tracking: a sample lacking the variant counts if it expects this many reads "
+                         "(0: smallest count of other candidates at the same site)")
     ap.add_argument("--damage-max-frac", type=float, default=0.005,
                     help="damage candidates: child / (child + parent) at most this")
     ap.add_argument("--damage-min-siblings", type=int, default=3,
@@ -327,11 +349,29 @@ def main() -> None:
             (b, start, n), (_, _, m) = d
             out.append((f"{m - n:+d}", b, n, p[max(0, start - k):start], p[start + n:start + n + k]))
         return out
+    # Tracking floor: the smallest count the denoiser called for another
+    # candidate with the same edit site, a proxy for what it can call there.
+    keys_of = {s: edits_of(p, diffs) for s, p, _, diffs in cands}
+    called_at = collections.defaultdict(list)  # site -> [(candidate, smallest count)]
+    for s, keys in keys_of.items():
+        for key in keys:
+            called_at[site(key)].append((s, min(x for x in counts[s] if x > 0)))
+
+    def floor_of(s):
+        if a.min_expected:
+            return a.min_expected
+        floors = []
+        for key in keys_of[s]:
+            others = [m for q, m in called_at[site(key)] if q != s]
+            if len(others) >= MIN_FLOOR_SIBLINGS:
+                floors.append(min(others))
+        return min(floors, default=0)
+
     within = collections.defaultdict(list)  # site -> [(parent, frac)] among candidates
     info = {}
     for s, p, nd, diffs in cands:
-        tr = tracking(counts[s], counts[p])
-        keys = edits_of(p, diffs)
+        tr = tracking(counts[s], counts[p], floor_of(s))
+        keys = keys_of[s]
         info[s] = (p, nd, keys, tr)
         for key in keys:
             within[site(key)].append((p, tr["frac"]))
@@ -377,7 +417,7 @@ def main() -> None:
                 continue
             if (parent[i], child[i]) not in DAMAGE:
                 continue
-            tr = tracking(counts[child], counts[parent])
+            tr = tracking(counts[child], counts[parent], a.min_expected)  # no per-site floor for damage
             if tr["frac"] > a.damage_max_frac:
                 continue
             if child not in dmg or total[parent] > total[dmg[child][0]]:
