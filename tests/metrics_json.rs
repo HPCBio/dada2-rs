@@ -267,6 +267,11 @@ fn verbose_carries_run_shape_not_attribution_tables() {
         "move pruning (#132)",
         "reconcile incremental (#136)",
         "#87 carry (#139)",
+        // #236: a serial pass over every raw, and a multi-line table.
+        "kmer8 fill",
+        "kmer8 pooled diversity",
+        "minimizer pooled diversity",
+        "derep split (of",
     ] {
         assert!(
             !err.contains(gone),
@@ -282,6 +287,9 @@ fn verbose_carries_run_shape_not_attribution_tables() {
         "resident Raw footprint",
         "phase times",
         "ALIGN:",
+        // Progress markers through the pooled run (#236).
+        "peak RSS after derep+merge",
+        "peak RSS after dada",
     ] {
         assert!(err.contains(kept), "--verbose lost `{kept}`");
     }
@@ -290,6 +298,50 @@ fn verbose_carries_run_shape_not_attribution_tables() {
     assert!(
         err.contains("--metrics-json"),
         "--verbose should point at --metrics-json for the attribution"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Multi-sample `dada` names each input's derep counts, so the lines stay
+/// attributable when `--sample-jobs > 1` prints them in completion order (#236).
+#[test]
+fn verbose_derep_lines_name_their_input() {
+    let dir = scratch("derep_named");
+    let errs = err_model();
+
+    let out = Command::new(BIN)
+        .args([
+            "dada",
+            "--threads",
+            "2",
+            "--sample-jobs",
+            "2",
+            "--error-model",
+        ])
+        .arg(&errs)
+        .arg("--output-dir")
+        .arg(dir.join("out"))
+        .arg("--verbose")
+        .arg(fixture("sam1F.fastq.gz"))
+        .arg(fixture("sam2F.fastq.gz"))
+        .output()
+        .expect("dada");
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+
+    for name in ["sam1F.fastq.gz", "sam2F.fastq.gz"] {
+        let line = err
+            .lines()
+            .find(|l| l.starts_with(&format!("[derep] {name}: ")))
+            .unwrap_or_else(|| panic!("no named [derep] line for {name}:\n{err}"));
+        let reads = prose_num(line, name, ":");
+        let uniques = prose_num(line, name, "->");
+        assert!(uniques > 0.0 && uniques <= reads, "{line}");
+    }
+    assert!(
+        !err.contains("raw sequences ->"),
+        "the unnamed loader line is back"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -313,15 +365,10 @@ fn prose_num(stderr: &str, line: &str, after: &str) -> f64 {
         .unwrap_or_else(|_| panic!("no number after `{after}` in `{l}`"))
 }
 
-/// Prose rounds to `digits` decimals; the JSON must agree to within that.
-fn assert_rounds_to(prose: f64, json: f64, digits: i32) {
-    let half = 0.5 * 10f64.powi(-digits) + 1e-9;
-    assert!((prose - json).abs() <= half, "prose {prose} vs json {json}");
-}
-
-/// The prose-only measurements of #178 have JSON homes carrying the same
-/// numbers. Checked field by field: a topic-level check is what nearly lost
-/// `shuf_comps_scanned` in #162.
+/// The prose-only measurements of #178 have JSON homes. Peak RSS is still
+/// printed, so it is checked against the prose field by field (a topic-level
+/// check is what nearly lost `shuf_comps_scanned` in #162). Screen occupancy and
+/// the derep split left `--verbose` in #236, so only their JSON is checked.
 #[test]
 fn prose_only_measurements_have_json_homes() {
     let dir = scratch("homes");
@@ -349,18 +396,24 @@ fn prose_only_measurements_have_json_homes() {
     let doc: Value = serde_json::from_slice(&std::fs::read(&metrics).unwrap()).unwrap();
     let f = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("missing field: {v}"));
 
+    // `--verbose` no longer implies the per-comparison timers (#236).
+    assert_eq!(doc["measure_level"], "phases");
+    assert!(doc["runs"][0]["compare"].get("busy").is_none());
+
+    // Collected at the free tier, so production monitoring keeps it.
     let occ = &doc["runs"][0]["screen_occupancy"]["kmer"];
-    for (line, after, field, digits) in [
-        ("kmer8 fill", "mean", "mean_distinct_kmers", 0),
-        ("kmer8 fill", "/", "mean_positional", 0),
-        ("kmer8 fill", "(", "positional_pct", 1),
-        ("kmer8 fill", "max),", "dense_pct", 1),
-        ("kmer8 pooled diversity", ":", "union", 0),
-        ("kmer8 pooled diversity", "(", "union_pct", 1),
-        ("kmer8 pooled diversity", "sharing", "mean_sharing", 0),
+    for field in [
+        "mean_distinct_kmers",
+        "mean_positional",
+        "positional_pct",
+        "dense_pct",
+        "union",
+        "union_pct",
+        "mean_sharing",
     ] {
-        assert_rounds_to(prose_num(&err, line, after), f(&occ[field]), digits);
+        assert!(f(&occ[field]) > 0.0, "screen_occupancy.kmer.{field}");
     }
+    assert!(f(&occ["positional_pct"]) <= 100.0 && f(&occ["union_pct"]) <= 100.0);
     assert!(
         doc["runs"][0]["screen_occupancy"]
             .get("minimizer")
@@ -388,11 +441,7 @@ fn prose_only_measurements_have_json_homes() {
     // FASTQ is one pass: there is no read / parse split to report.
     assert!(d.get("read").is_none() && d.get("parse").is_none());
     let s = &d["per_sample"];
-    assert_rounds_to(
-        prose_num(&err, "per-sample", "median"),
-        f(&s["median"]) * 1e3,
-        0,
-    );
+    assert!(f(&s["min"]) > 0.0);
     assert!(f(&s["min"]) <= f(&s["median"]) && f(&s["median"]) <= f(&s["max"]));
 
     // Per-sample derep counts moved here from the unnamed `[derep]` lines.

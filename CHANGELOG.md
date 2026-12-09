@@ -110,6 +110,15 @@ minor versions may carry breaking changes).
 
 ### Changed
 
+- **BREAKING (stderr):** `--verbose` no longer switches on the
+  per-comparison timers of `--metrics-attribution` (#236), so a verbose run is
+  no longer slowed by measurement; pass `--metrics-attribution` for them. It
+  also stops printing screen occupancy (`kmer8 …` / `minimizer …`, a serial
+  pass over every raw) and the `dada-pooled` derep split table; both stay in
+  `--metrics-json`. `dada` and `dada-pseudo` now print one named
+  `[derep] <input>: N reads -> N uniques` line per input, for JSON inputs too.
+  The progress line's `eff cores` and `map eff` need those timers, so they
+  appear only with `--metrics-attribution`.
 - `assign-taxonomy` is 16–51× faster on SILVA 138.2 (#396): 44.9 → 2.7 s on
   MiSeq SOP ASVs, 434 → 8.5 s on NovaSeq 16S, 481 → 28.8 s on PacBio HiFi
   (48 threads). The model table is built in parallel, and stored k-mer-major so

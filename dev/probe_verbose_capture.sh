@@ -108,11 +108,12 @@ echo
 # The ASV summary and the per-sample `wrote` line come from
 # denoise_and_serialize, which `dada-pooled` does not use -- it has its own
 # serialization. Expecting them under pooling would report a false loss.
-MARKERS=("resident Raw footprint" "kmer8 fill" "kmer8 pooled diversity"
-         "compare attribution (of" "] phase times" "compare split (of"
-         "map parallel efficiency")
+# Only lines --verbose still prints. The attribution tables left in #162, and
+# the kmer8 pair and derep split in #236; counting them would report a false
+# loss. ALIGN: and `] phase times` are the adjacent pair now, in one guard.
+MARKERS=("resident Raw footprint" "ALIGN:" "] phase times")
 if [ "$CMD" = "dada-pooled" ]; then
-  MARKERS+=("phase wall times" "derep split (of")
+  MARKERS+=("phase wall times" "peak RSS after dada")
 else
   MARKERS+=("ASV(s) from" "] wrote")
 fi
@@ -177,8 +178,8 @@ PY
 fi
 
 echo
-echo "  kmer8 fill and kmer8 pooled diversity are adjacent eprintln! calls in one"
-echo "  guard. If they differ in either arm, lines are being dropped after the"
+echo "  ALIGN: and phase times are eprintln! calls in one guard. If they differ"
+echo "  in either arm, lines are being dropped after the"
 echo "  process emitted them -- that cannot come from execution."
 echo
 echo "  A complete, B short  -> the pipeline was the cause; the sweep fix stands."

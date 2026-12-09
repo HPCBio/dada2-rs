@@ -18,7 +18,9 @@ p-update churn and the optimisation projections are all here and nowhere else.
 
 Measurement is **separate from verbosity**. `--verbose` decides what is
 *printed*; these flags decide what is *measured*. They are separate because the
-two cost wildly different amounts.
+two cost wildly different amounts. Until #236, `--verbose` also switched on the
+`attribution` level; it no longer does, so verbose stderr captures from before
+#236 were taken with the per-comparison timers running.
 
 | Level | How to get it | Cost |
 |---|---|---|

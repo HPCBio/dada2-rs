@@ -92,9 +92,11 @@ to 9 (smallest). See [compressed output](index.md#compressed-output).
 
 **`--verbose`** — the run's shape and results to stderr: CPU allocation,
 alignment backend, active tuning gates, resident footprint, the index decision,
-a phase-times one-liner, and per-cluster progress. The phase attribution and
-optimisation counters are not printed; pass
-[`--metrics-json`](metrics-json.md) for those.
+a phase-times one-liner, peak RSS after each pooled phase, and per-cluster
+progress. The phase attribution, optimisation counters, screen occupancy and
+derep load split are not printed; pass [`--metrics-json`](metrics-json.md) for
+those. Since #236 `--verbose` no longer switches on the per-comparison timers
+of `--metrics-attribution`.
 
 **`--failed-uniques`** — TSV of uniques that failed to denoise. Because pooled
 denoising runs once on the merged unique table, "failed" is a *global* property

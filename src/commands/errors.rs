@@ -44,11 +44,7 @@ pub(crate) fn run_learn_errors(args: cli::LearnErrorsArgs) -> io::Result<()> {
     } = args;
     let t_start = Instant::now();
     check_input_paths("input", &input)?;
-    let measure = resolve_measure_level(
-        verbose,
-        diag.metrics_json.as_ref(),
-        diag.metrics_attribution,
-    );
+    let measure = resolve_measure_level(diag.metrics_json.as_ref(), diag.metrics_attribution);
     let resolved = resolve_learn_params(&fit, denoise, experimental, threads, verbose, measure)?;
     let max_consist = fit.max_consist;
 
@@ -101,11 +97,7 @@ pub(crate) fn run_errors_from_sample(args: cli::ErrorsFromSampleArgs) -> io::Res
     } = args;
     let t_start = Instant::now();
     check_input_paths("input", &input)?;
-    let measure = resolve_measure_level(
-        verbose,
-        diag.metrics_json.as_ref(),
-        diag.metrics_attribution,
-    );
+    let measure = resolve_measure_level(diag.metrics_json.as_ref(), diag.metrics_attribution);
     let resolved = resolve_learn_params(&fit, denoise, experimental, threads, verbose, measure)?;
     let max_consist = fit.max_consist;
 

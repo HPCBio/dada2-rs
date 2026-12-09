@@ -64,7 +64,7 @@ pub(crate) fn run_dada(args: cli::DadaArgs) -> io::Result<()> {
     // Wall clock for `--metrics-json`, started before any I/O so the
     // document measures the subcommand and not just the denoiser.
     let t_start = std::time::Instant::now();
-    let measure_level = resolve_measure_level(verbose, metrics_json.as_ref(), metrics_attribution);
+    let measure_level = resolve_measure_level(metrics_json.as_ref(), metrics_attribution);
     check_input_paths("input", &input)?;
     // ---- Load uniques from FASTQ or a derep/sample JSON ----
     let pool = rayon::ThreadPoolBuilder::new()
@@ -329,7 +329,7 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
         compression: _,
     } = args;
     let t_start = std::time::Instant::now();
-    let measure_level = resolve_measure_level(verbose, metrics_json.as_ref(), metrics_attribution);
+    let measure_level = resolve_measure_level(metrics_json.as_ref(), metrics_attribution);
     check_input_paths("input", &input)?;
 
     let n_samples = input.len();
@@ -353,13 +353,12 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     let mut identities: Vec<InputIdentity> = Vec::with_capacity(n_samples);
     let mut merged = derep::DerepPool::new();
 
-    // (reads, uniques) per input, for `pipeline.inputs`. The unnamed
-    // `[derep]` line is suppressed here: this is its named home.
+    // (reads, uniques) per input, for `pipeline.inputs`, the named home of the
+    // per-input derep counts on this path (no `[derep]` line is printed).
     let mut input_counts: Vec<(u64, usize)> = Vec::with_capacity(n_samples);
 
     for path in &input {
-        let (derep, identity) =
-            load_derep_for_dada(path, phred_offset, &pool, false, &mut derep_cost)?;
+        let (derep, identity) = load_derep_for_dada(path, phred_offset, &pool, &mut derep_cost)?;
         identities.push(identity);
         input_counts.push((
             derep.uniques.iter().map(|(_, c)| c).sum(),
@@ -379,9 +378,6 @@ pub(crate) fn run_dada_pooled(args: cli::DadaPooledArgs) -> io::Result<()> {
     // One getrusage each, so read regardless of verbosity.
     let rss_after_derep_merge = misc::peak_rss_kb();
     if verbose {
-        if let Some(split) = derep_cost.report(t_derep) {
-            eprintln!("{split}");
-        }
         eprintln!(
             "[dada-pooled] peak RSS after derep+merge: {} MB",
             rss_after_derep_merge / 1024
@@ -846,7 +842,7 @@ pub(crate) fn run_dada_pseudo(args: cli::DadaPseudoArgs) -> io::Result<()> {
         compression: _,
     } = args;
     let t_start = std::time::Instant::now();
-    let measure_level = resolve_measure_level(verbose, metrics_json.as_ref(), metrics_attribution);
+    let measure_level = resolve_measure_level(metrics_json.as_ref(), metrics_attribution);
     check_input_paths("input", &input)?;
     use std::collections::{HashMap, HashSet};
 
@@ -1369,16 +1365,15 @@ struct ResolvedDada {
 
 /// Resolve how much instrumentation to collect from the flags that ask for it.
 ///
-/// `--verbose` keeps implying full attribution, so today's stderr output stays
-/// byte-identical and the archived `docs/findings/data/*.txt` remain comparable
-/// with new runs (issue #162). `--metrics-json` on its own collects only the
-/// free tier, which is why it is safe to leave on for a production run.
+/// `--verbose` plays no part (#236). It used to imply full attribution, which put
+/// per-comparison timers on every verbose run, and a verbose run without
+/// `--metrics-json` has nowhere to put even the free tier. `--metrics-json` on
+/// its own collects only the free tier, which is safe to leave on in production.
 pub(crate) fn resolve_measure_level(
-    verbose: bool,
     metrics_json: Option<&PathBuf>,
     metrics_attribution: bool,
 ) -> MeasureLevel {
-    if verbose || metrics_attribution {
+    if metrics_attribution {
         MeasureLevel::Attribution
     } else if metrics_json.is_some() {
         MeasureLevel::Phases
@@ -2025,13 +2020,18 @@ fn load_sample_raws(
     pool: &rayon::ThreadPool,
     verbose: bool,
 ) -> io::Result<(Vec<dada::RawInput>, InputIdentity)> {
-    let (derep, identity) = load_derep_for_dada(
-        path,
-        phred_offset,
-        pool,
-        verbose,
-        &mut DerepLoadCost::default(),
-    )?;
+    // Named, and for JSON inputs too: the loader's unnamed `[derep]` line was
+    // FASTQ-only and unattributable under `--sample-jobs > 1` (#236).
+    let (derep, identity) =
+        load_derep_for_dada(path, phred_offset, pool, &mut DerepLoadCost::default())?;
+    if verbose {
+        let reads: u64 = derep.uniques.iter().map(|(_, c)| c).sum();
+        eprintln!(
+            "[derep] {}: {reads} reads -> {} uniques",
+            file_basename(path),
+            derep.uniques.len()
+        );
+    }
     let raws: Vec<dada::RawInput> = derep
         .uniques
         .into_iter()
@@ -2800,16 +2800,16 @@ struct DerepLoadCost {
 /// only populated from the FASTQ path; JSON inputs leave it empty since neither
 /// `dada` nor `dada-pooled` consult it.
 ///
-/// Returns the dereplicated table plus the input's [`InputIdentity`].
+/// Returns the dereplicated table plus the input's [`InputIdentity`]. Prints
+/// nothing: callers report the counts with the input named (#236).
 fn load_derep_for_dada(
     path: &Path,
     phred_offset: u8,
     pool: &rayon::ThreadPool,
-    verbose: bool,
     cost: &mut DerepLoadCost,
 ) -> io::Result<(derep::Derep, InputIdentity)> {
     let t_sample = std::time::Instant::now();
-    let r = load_derep_for_dada_inner(path, phred_offset, pool, verbose, cost);
+    let r = load_derep_for_dada_inner(path, phred_offset, pool, cost);
     cost.per_sample.push(t_sample.elapsed());
     r
 }
@@ -2818,7 +2818,6 @@ fn load_derep_for_dada_inner(
     path: &Path,
     phred_offset: u8,
     pool: &rayon::ThreadPool,
-    verbose: bool,
     cost: &mut DerepLoadCost,
 ) -> io::Result<(derep::Derep, InputIdentity)> {
     if is_json_path(path) {
@@ -2907,7 +2906,7 @@ fn load_derep_for_dada_inner(
             MultiGzDecoder::new(File::open(path).with_path(path)?),
             phred_offset,
             pool,
-            verbose,
+            false,
         )?;
         cost.build += t_build.elapsed();
         Ok((derep, InputIdentity::fastq(path)))
@@ -2915,19 +2914,20 @@ fn load_derep_for_dada_inner(
         cost.any_fastq = true;
         cost.bytes += std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let t_build = std::time::Instant::now();
-        let derep = dereplicate(
-            File::open(path).with_path(path)?,
-            phred_offset,
-            pool,
-            verbose,
-        )?;
+        let derep = dereplicate(File::open(path).with_path(path)?, phred_offset, pool, false)?;
         cost.build += t_build.elapsed();
         Ok((derep, InputIdentity::fastq(path)))
     }
 }
 
 impl DerepLoadCost {
-    /// `--metrics-json` form of [`Self::report`]. `None` when nothing was loaded.
+    /// `pipeline.derep_detail` for `--metrics-json`. `None` when nothing was
+    /// loaded. It is no longer printed under `--verbose` (#236).
+    ///
+    /// The throughput figure is the point of this: it separates a filesystem
+    /// problem (network storage, cold cache) from a format one (gzip + JSON),
+    /// which have different fixes. For JSON, `mb_per_s` is uncompressed bytes
+    /// over `read` wall, so it understates the network rate for compressed inputs.
     fn detail(&self) -> Option<metrics::DerepDetail> {
         let n = self.per_sample.len();
         if n == 0 {
@@ -2957,80 +2957,5 @@ impl DerepLoadCost {
                 max: sorted[n - 1].as_secs_f64(),
             },
         })
-    }
-
-    /// `--verbose` report, mirroring `compare split`. Returns `None` when
-    /// nothing was loaded.
-    ///
-    /// The throughput figure is the point of this: it separates a filesystem
-    /// problem (network storage, cold cache) from a format one (gzip + JSON),
-    /// which have different fixes. Note `read` is uncompressed bytes over
-    /// wall, so it understates the network rate for compressed inputs.
-    fn report(&self, total: std::time::Duration) -> Option<String> {
-        let n = self.per_sample.len();
-        if n == 0 {
-            return None;
-        }
-        let secs = total.as_secs_f64();
-        let pct = |d: std::time::Duration| {
-            if secs > 0.0 {
-                100.0 * d.as_secs_f64() / secs
-            } else {
-                0.0
-            }
-        };
-        let mb = self.bytes as f64 / 1_048_576.0;
-        let mut sorted = self.per_sample.clone();
-        sorted.sort_unstable();
-        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
-
-        let bytes_kind = match (self.any_fastq, self.n_json > 0) {
-            (false, _) => "uncompressed",
-            (true, false) => "on disk",
-            (true, true) => "JSON uncompressed + FASTQ on disk",
-        };
-        let mut out = format!(
-            "[dada-pooled] derep split (of {secs:.2}s over {n} sample(s), {mb:.0} MB {bytes_kind}):\n"
-        );
-        if !self.any_fastq {
-            out.push_str(&format!(
-                "[dada-pooled]   read+gunzip  {:7.2}s ({:4.1}%)   {:.0} MB/s\n",
-                self.read.as_secs_f64(),
-                pct(self.read),
-                if self.read.as_secs_f64() > 0.0 {
-                    mb / self.read.as_secs_f64()
-                } else {
-                    0.0
-                },
-            ));
-            out.push_str(&format!(
-                "[dada-pooled]   parse        {:7.2}s ({:4.1}%)   (serde_json)\n",
-                self.parse.as_secs_f64(),
-                pct(self.parse),
-            ));
-            out.push_str(&format!(
-                "[dada-pooled]   build        {:7.2}s ({:4.1}%)   (sort + convert)\n",
-                self.build.as_secs_f64(),
-                pct(self.build),
-            ));
-        } else {
-            out.push_str(&format!(
-                "[dada-pooled]   dereplicate  {:7.2}s ({:4.1}%)   {:.0} MB/s  (FASTQ: read+decompress+derep in one pass)\n",
-                self.build.as_secs_f64(),
-                pct(self.build),
-                if self.build.as_secs_f64() > 0.0 {
-                    mb / self.build.as_secs_f64()
-                } else {
-                    0.0
-                },
-            ));
-        }
-        out.push_str(&format!(
-            "[dada-pooled]   per-sample   min {:.0}ms  median {:.0}ms  max {:.0}ms",
-            ms(sorted[0]),
-            ms(sorted[n / 2]),
-            ms(sorted[n - 1]),
-        ));
-        Some(out)
     }
 }

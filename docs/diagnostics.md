@@ -959,9 +959,14 @@ Under `--verbose`, the bud loop now emits a line every 30 seconds reporting
 | `t=` | seconds since the bud loop started (excludes setup, so it lines up with the phase totals rather than with process wall time) |
 | `cluster N (+M in Ss)` | current cluster count, and how many were added in this window |
 | `map` / `store` / `shuffle` / `bud+pupd` | phase seconds **in this window** |
-| `eff cores` | worker-busy plus serial time, over the window — same construction as the end-of-run figure, so lines and total are directly comparable |
-| `map eff` | the window's map parallel efficiency |
+| `eff cores` | worker-busy plus serial time, over the window — same construction as the end-of-run figure, so lines and total are directly comparable. Only with `--metrics-json --metrics-attribution` |
+| `map eff` | the window's map parallel efficiency. Only with `--metrics-json --metrics-attribution` |
 | `align` | fraction of screened comparisons that went on to align |
+
+`eff cores` and `map eff` need worker-busy time, which only the per-comparison
+timers measure. Since #236 `--verbose` no longer turns those timers on, so the
+two fields are left out unless `--metrics-attribution` is given, rather than
+printed as zero.
 
 Set the interval with `DADA2RS_PROGRESS_SECS` (seconds; `0` disables). It is
 time-based rather than every N clusters deliberately: per-cluster cost is not
