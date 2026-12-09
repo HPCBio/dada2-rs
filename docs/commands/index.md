@@ -59,6 +59,7 @@ that are archived or shared.
 
 - [`summary`](summary.md) — per-position quality metrics from a FASTQ file
 - [`summary-merge`](summary-merge.md) — union per-sample summaries into a run report
+- [`primer-summary`](primer-summary.md) — which primers occur, on which strand and where
 
 **Read preparation**
 

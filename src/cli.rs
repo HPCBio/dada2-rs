@@ -85,7 +85,10 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "assign-species",
         ],
     ),
-    ("Quality control", &["summary", "summary-merge"]),
+    (
+        "Quality control",
+        &["summary", "summary-merge", "primer-summary"],
+    ),
     (
         "Export",
         &["seq-table-to-tsv", "seq-table-to-fasta", "tax-to-tsv"],
@@ -147,6 +150,10 @@ pub enum Commands {
     /// Merge per-sample `summary` JSONs into a run-level quality/binning report
     #[command(after_help = docs_link!("summary-merge"))]
     SummaryMerge(SummaryMergeArgs),
+
+    /// Report which primers occur in the reads, on which strand and where
+    #[command(after_help = docs_link!("primer-summary"))]
+    PrimerSummary(PrimerSummaryArgs),
 
     /// Dereplicate sequences from a FASTQ file
     #[command(after_help = docs_link!("derep"))]
@@ -698,6 +705,83 @@ pub struct SummaryMergeArgs {
     /// Also print a human-readable run-level report to stderr
     #[arg(long, help_heading = H_DIAG)]
     pub report: bool,
+}
+
+/// `--max-offset` value: a base count, or no limit.
+#[derive(Clone, Copy, Debug)]
+pub struct MaxOffset(pub Option<usize>);
+
+fn parse_max_offset(s: &str) -> Result<MaxOffset, String> {
+    if ["any", "inf"].contains(&s.to_ascii_lowercase().as_str()) {
+        return Ok(MaxOffset(None));
+    }
+    s.parse()
+        .map(|n| MaxOffset(Some(n)))
+        .map_err(|_| format!("`{s}` is not a base count or `any`"))
+}
+
+/// Arguments for [`Commands::PrimerSummary`].
+#[derive(Args)]
+pub struct PrimerSummaryArgs {
+    /// Forward (R1) or single-end FASTQ file
+    #[arg(long, required = true, help_heading = H_INPUT)]
+    pub fwd: PathBuf,
+
+    /// Reverse (R2) FASTQ file; enables paired-end mode
+    #[arg(long, help_heading = H_INPUT)]
+    pub rev: Option<PathBuf>,
+
+    /// Sample identifier for the output JSON [default: --fwd filename stem]
+    #[arg(long, help_heading = H_INPUT)]
+    pub sample_name: Option<String>,
+
+    /// Reads (or pairs) to scan from the start of the input; 0 scans all
+    #[arg(long, default_value_t = 10_000, help_heading = H_INPUT)]
+    pub max_reads: usize,
+
+    /// Primer or site as NAME=SEQ, 5'->3' (IUPAC); repeatable
+    #[arg(long, value_name = "NAME=SEQ", help_heading = H_PRIMER)]
+    pub primer: Vec<String>,
+
+    /// Known forward/reverse pair as FWD,REV primer names; repeatable
+    #[arg(long, value_name = "FWD,REV", help_heading = H_PRIMER)]
+    pub pair: Vec<String>,
+
+    /// Panel file: rows `primer NAME SEQ` and `pair FWD REV`
+    #[arg(long, help_heading = H_PRIMER)]
+    pub panel: Option<PathBuf>,
+
+    /// Maximum mismatches allowed when matching each primer
+    #[arg(long, default_value_t = 2, help_heading = H_PRIMER)]
+    pub max_mismatch: usize,
+
+    /// Also allow indels when matching primers (edit distance; slower)
+    #[arg(long, help_heading = H_PRIMER)]
+    pub allow_indels: bool,
+
+    /// Pairs count only primers this close to a read end; `any` (or `Inf`) for no limit
+    #[arg(long, default_value = "10", value_name = "N|any", value_parser = parse_max_offset,
+          help_heading = H_PRIMER)]
+    pub max_offset: MaxOffset,
+
+    /// Number of threads for primer matching
+    #[arg(long, default_value_t = 1, help_heading = H_PERF)]
+    pub threads: usize,
+
+    /// Write JSON to this file instead of stdout
+    #[arg(long, short = 'o', help_heading = H_OUTPUT)]
+    pub output: Option<PathBuf>,
+
+    /// Also write the per-primer table as TSV here
+    #[arg(long, help_heading = H_OUTPUT)]
+    pub tsv: Option<PathBuf>,
+
+    /// Emit compact (minified) JSON instead of pretty-printed
+    #[arg(long, help_heading = H_OUTPUT)]
+    pub compact: bool,
+
+    #[command(flatten)]
+    pub compression: CompressArgs,
 }
 
 /// Arguments for [`Commands::Derep`].

@@ -1,10 +1,12 @@
-//! Quality summaries: `summary`, `summary-merge`.
+//! Quality summaries: `summary`, `summary-merge`, `primer-summary`.
 
 use std::{fs::File, io};
 
 use flate2::read::MultiGzDecoder;
 
 use dada2_rs::{cli, misc, summary};
+
+use dada2_rs::primer_summary::{Panel, PrimerSummary, ScanParams, primer_summary, write_site_tsv};
 
 use misc::{Tagged, read_tagged_json};
 use serde::Serialize;
@@ -432,6 +434,65 @@ pub(crate) fn run_summary_merge(args: cli::SummaryMergeArgs) -> io::Result<()> {
     }
     .map_err(io::Error::other)?;
 
+    match output {
+        Some(path) => misc::write_maybe_gz(&path, json.as_bytes())?,
+        None => println!("{json}"),
+    }
+    Ok(())
+}
+
+pub(crate) fn run_primer_summary(args: cli::PrimerSummaryArgs) -> io::Result<()> {
+    let cli::PrimerSummaryArgs {
+        fwd,
+        rev,
+        sample_name,
+        max_reads,
+        primer,
+        pair,
+        panel,
+        max_mismatch,
+        allow_indels,
+        max_offset,
+        threads,
+        output,
+        tsv,
+        compact,
+        compression: _,
+    } = args;
+    let panel = Panel::build(&primer, &pair, panel.as_deref())?;
+    let params = ScanParams {
+        max_mismatch,
+        allow_indels,
+        max_reads,
+        max_offset: max_offset.0,
+        threads,
+    };
+    let summary = primer_summary(&fwd, rev.as_deref(), &panel, &params)?;
+    if let Some(path) = tsv {
+        let mut buf = Vec::new();
+        write_site_tsv(&summary, &mut buf)?;
+        misc::write_maybe_gz(&path, &buf)?;
+    }
+
+    #[derive(Serialize)]
+    struct PrimerSummaryOutput {
+        sample: String,
+        #[serde(flatten)]
+        summary: PrimerSummary,
+    }
+    let tagged = Tagged::new(
+        "primer-summary",
+        PrimerSummaryOutput {
+            sample: sample_name.unwrap_or_else(|| fastq_stem(&fwd)),
+            summary,
+        },
+    );
+    let json = if compact {
+        serde_json::to_string(&tagged)
+    } else {
+        serde_json::to_string_pretty(&tagged)
+    }
+    .map_err(io::Error::other)?;
     match output {
         Some(path) => misc::write_maybe_gz(&path, json.as_bytes())?,
         None => println!("{json}"),

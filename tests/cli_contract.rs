@@ -501,3 +501,183 @@ fn remove_primers_anchor_orient_only() {
     ]);
     assert!(err.contains("--anchor"), "{err}");
 }
+
+/// `primer-summary` (#230): per-primer strand, offset and mismatch counts,
+/// pair orientation for paired and single-end input, the panel file, the
+/// TSV view and `--max-reads`.
+#[test]
+fn primer_summary_paired_and_single() {
+    let dir = scratch("primer_summary");
+    let rc = |s: &str| -> String {
+        s.chars()
+            .rev()
+            .map(|c| match c {
+                'A' => 'T',
+                'C' => 'G',
+                'G' => 'C',
+                _ => 'A',
+            })
+            .collect()
+    };
+    let (f, r) = ("AGAGTTTGATCCTGGCTCAG", "GGTTACCTTGTTACGACTT");
+    let body = "ACGTTGCAGGCTAACCGTAGCATCGGATCCTAGGCTTAACGTCAGTCAGGATCCATGCAAGT";
+    // Pairs: directional with a 3 bp spacer before F, swapped, and primerless.
+    let pairs = [
+        (format!("TCA{f}{body}"), format!("{r}{}", rc(body))),
+        (format!("{r}{}", rc(body)), format!("{f}{body}")),
+        (body.to_string(), rc(body)),
+    ];
+    let rec = |id: usize, s: &str| format!("@p{id}\n{s}\n+\n{}\n", "I".repeat(s.len()));
+    let (r1, r2) = (dir.join("r1.fq"), dir.join("r2.fq"));
+    let text = |m: usize| -> String {
+        pairs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| rec(i, if m == 0 { &p.0 } else { &p.1 }))
+            .collect()
+    };
+    std::fs::write(&r1, text(0)).unwrap();
+    std::fs::write(&r2, text(1)).unwrap();
+    let panel = dir.join("panel.tsv");
+    std::fs::write(
+        &panel,
+        format!("# test\nprimer\tF\t{f}\nprimer\tR\t{r}\npair\tF\tR\n"),
+    )
+    .unwrap();
+
+    let json = |p: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let (out, tsv) = (dir.join("paired.json"), dir.join("paired.tsv"));
+    run(&[
+        "primer-summary",
+        "--fwd",
+        r1.to_str().unwrap(),
+        "--rev",
+        r2.to_str().unwrap(),
+        "--panel",
+        panel.to_str().unwrap(),
+        "--tsv",
+        tsv.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    let v = json(&out);
+    assert_eq!(v["dada2_rs_command"], "primer-summary");
+    assert_eq!(
+        (v["reads_scanned"].clone(), v["paired"].clone()),
+        (3.into(), true.into())
+    );
+    let p = &v["pairs"][0];
+    for (key, want) in [
+        ("forward", 1),
+        ("reverse", 1),
+        ("neither", 1),
+        ("complete_forward", 1),
+        ("complete_reverse", 1),
+    ] {
+        assert_eq!(p[key], want, "{key}");
+    }
+    let site = |mate: &str, primer: &str| -> serde_json::Value {
+        v["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["mate"] == mate && s["primer"] == primer && s["strand"] == "sense")
+            .unwrap()
+            .clone()
+    };
+    // F sits after the 3 bp spacer in R1 and at the start in R2.
+    assert_eq!(site("R1", "F")["offsets"], serde_json::json!({"3": 1}));
+    assert_eq!(site("R2", "F")["offsets"], serde_json::json!({"0": 1}));
+    assert_eq!(v["combinations"][0]["reads"], 1);
+    let t = std::fs::read_to_string(&tsv).unwrap();
+    assert!(t.starts_with("mate\tprimer\tstrand\treads\tfraction\toffset_mode"));
+    assert!(
+        t.contains("R1\tF\tsense\t1\t0.3333\t3\t1\t3\t3\t0:1\n"),
+        "{t}"
+    );
+
+    // Single-end, flags instead of the panel, first two reads only.
+    let single = dir.join("single.json");
+    run(&[
+        "primer-summary",
+        "--fwd",
+        r1.to_str().unwrap(),
+        "--primer",
+        &format!("F={f}"),
+        "--primer",
+        &format!("R={r}"),
+        "--pair",
+        "F,R",
+        "--max-reads",
+        "2",
+        "-o",
+        single.to_str().unwrap(),
+    ]);
+    let v = json(&single);
+    assert_eq!(
+        (v["reads_scanned"].clone(), v["paired"].clone()),
+        (2.into(), false.into())
+    );
+    // A single read carries one primer here, so orientation needs no pair.
+    assert_eq!(
+        (
+            v["pairs"][0]["forward"].clone(),
+            v["pairs"][0]["reverse"].clone()
+        ),
+        (1.into(), 1.into())
+    );
+
+    // --max-offset 2 drops F behind its 3 bp spacer from the pair counts only.
+    fn site_count(v: &serde_json::Value, mate: &str, primer: &str) -> u64 {
+        v["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["mate"] == mate && s["primer"] == primer && s["strand"] == "sense")
+            .unwrap()["reads"]
+            .as_u64()
+            .unwrap()
+    }
+    let near = dir.join("near.json");
+    let paired_args = |extra: &[&str], out: &Path| {
+        let mut a = vec![
+            "primer-summary".to_string(),
+            "--fwd".into(),
+            r1.to_str().unwrap().into(),
+            "--rev".into(),
+            r2.to_str().unwrap().into(),
+            "--panel".into(),
+            panel.to_str().unwrap().into(),
+            "-o".into(),
+            out.to_str().unwrap().into(),
+        ];
+        a.extend(extra.iter().map(|s| s.to_string()));
+        a
+    };
+    let args = paired_args(&["--max-offset", "2"], &near);
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let v = json(&near);
+    assert_eq!(v["max_offset"], 2);
+    let p = &v["pairs"][0];
+    assert_eq!(
+        (p["forward"].clone(), p["complete_forward"].clone()),
+        (1.into(), 0.into())
+    );
+    assert_eq!(
+        site_count(&v, "R1", "F"),
+        1,
+        "the per-site table keeps the hit"
+    );
+    let any = dir.join("any.json");
+    let args = paired_args(&["--max-offset", "Inf"], &any);
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(json(&any)["max_offset"].is_null());
+    let args = paired_args(&["--max-offset", "far"], &any);
+    let err = run_expect_err(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(err.contains("not a base count"), "{err}");
+
+    let err = run_expect_err(&["primer-summary", "--fwd", r1.to_str().unwrap()]);
+    assert!(err.contains("no primers"), "{err}");
+}

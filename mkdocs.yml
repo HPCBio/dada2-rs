@@ -68,6 +68,7 @@ nav:
     - commands/index.md
     - 'Quality: summary': commands/summary.md
     - 'Quality: summary-merge': commands/summary-merge.md
+    - 'Quality: primer-summary': commands/primer-summary.md
     - filter-and-trim: commands/filter-and-trim.md
     - remove-primers: commands/remove-primers.md
     - derep: commands/derep.md
