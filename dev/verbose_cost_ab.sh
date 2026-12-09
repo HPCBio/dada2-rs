@@ -12,9 +12,9 @@
 # this workload, the branch pair cannot show a removed one, and the PR is a
 # cleanup, not a speedup.
 #
-# No arm passes --metrics-json: on base it would itself turn on attribution
-# for the quiet arm and confound the comparison. Wall and peak RSS come from
-# /usr/bin/time. Reps are interleaved (all four arms per rep) so node drift
+# No arm passes --metrics-json, so the quiet arms measure nothing and each
+# verbose arm runs exactly what --verbose alone turns on. Wall and peak RSS
+# come from a wait4 wrapper. Reps are interleaved (all four arms per rep) so node drift
 # lands on every arm alike.
 #
 # Every arm must write the same ASVs. Within a binary the outputs must be
@@ -31,7 +31,6 @@
 #   DADA_ARGS  extra dada-pooled flags, whitespace-split; e.g.
 #              DADA_ARGS="--screen-backend minimizer --kdist-cutoff 0.30" for
 #              the minimizer arm, or the PacBio band / homopolymer settings
-#   TIME_BIN   GNU time (default /usr/bin/time; `gtime` on macOS)
 #
 # Writes out-dir/times.tsv and out-dir/summary.tsv. Exits non-zero if outputs differ.
 set -euo pipefail
@@ -45,7 +44,6 @@ shift 4
 
 THREADS="${THREADS:-32}"
 REPS="${REPS:-3}"
-TIME_BIN="${TIME_BIN:-/usr/bin/time}"  # GNU time; on macOS, gtime
 read -r -a dada_args <<< "${DADA_ARGS:-}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,17 +54,35 @@ numa_pin_init "$THREADS"
 mkdir -p "$OUT"
 printf "arm\trep\twall_s\tmax_rss_kb\n" > "$OUT/times.tsv"
 
+# Wall and peak RSS from wait4, not GNU time, which the cluster nodes lack.
+# Writes "<wall_s> <max_rss_kb>" to the file named by the first argument.
+TIMER="$OUT/timer.py"
+cat > "$TIMER" <<'PY'
+import resource, subprocess, sys, time
+out, cmd = sys.argv[1], sys.argv[2:]
+t = time.perf_counter()
+rc = subprocess.run(cmd).returncode
+wall = time.perf_counter() - t
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+if sys.platform == "darwin":
+    rss //= 1024  # bytes on macOS, KiB on Linux
+with open(out, "w") as f:
+    f.write(f"{wall:.2f} {rss}\n")
+sys.exit(rc)
+PY
+
 run_arm() {
     local arm="$1" bin="$2" rep="$3"
     shift 3
     local d="$OUT/${arm}_rep${rep}"
     rm -rf "$d"
     echo "=== $arm rep $rep" >&2
-    ${NUMA_PREFIX_ARGS[@]+"${NUMA_PREFIX_ARGS[@]}"} "$TIME_BIN" -f "%e %M" -o "$d.time" \
+    python3 -I "$TIMER" "$d.time" \
+        ${NUMA_PREFIX_ARGS[@]+"${NUMA_PREFIX_ARGS[@]}"} \
         "$bin" dada-pooled --threads "$THREADS" --error-model "$ERR" \
         --output-dir "$d" ${dada_args[@]+"${dada_args[@]}"} "$@" "${INPUTS[@]}" \
         2> "$d.stderr" || { echo "$arm rep $rep FAILED; see $d.stderr" >&2; tail -20 "$d.stderr" >&2; exit 1; }
-    read -r wall rss < <(tail -1 "$d.time")
+    read -r wall rss < "$d.time"
     printf "%s\t%s\t%s\t%s\n" "$arm" "$rep" "$wall" "$rss" >> "$OUT/times.tsv"
 }
 
