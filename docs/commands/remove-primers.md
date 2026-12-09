@@ -45,16 +45,18 @@ dada2-rs remove-primers reads.fastq.gz -f oriented.fastq.gz \
 ```
 
 Each anchor, and any `--primer-fwd` / `--primer-rev` given with them, votes
-for the strand it matches. The read is kept as is, or reverse-complemented,
-by majority. A read whose votes tie is dropped. A read no site matches is
-dropped, or written unchanged to `--unanchored-out`. The trimming and
+for the strand it matches. A site that matches neither strand casts no vote,
+so one matching site is enough. The read is kept as is, or
+reverse-complemented, by majority. A read whose votes tie is dropped. A read
+no site matches is dropped, or written unchanged to `--unanchored-out`. The trimming and
 orientation flags (`--trim-fwd`, `--trim-rev`, `--orient`) cannot be combined
 with `--anchor`; the quality filters below still apply.
 
-Several anchors matter: a single site misses a few percent of reads, and
-the misses can be taxon-specific. Choose sites inside the amplicon. A site
-covered by the primer was trimmed off with it, so it cannot anchor
-([#411](https://github.com/HPCBio/dada2-rs/issues/411)).
+Use several anchors, chosen inside the amplicon: a site under a primer was
+trimmed off with it. On ~4.4 kb rrn operon reads, three 16S sites left 0.11%
+of reads unanchored and two left 0.30%. Both agreed with `vsearch --orient` on
+all but 3 of 3.94M reads; the misses fall unevenly on a few taxa. See
+[Long amplicons](../findings/long-amplicons.md#orienting-reads-without-primers).
 
 The JSON stats gain `reads_unanchored`, `reads_tied`, and
 `reads_discordant`: reads kept although some anchor matched the other

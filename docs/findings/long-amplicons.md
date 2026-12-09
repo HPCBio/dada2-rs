@@ -16,12 +16,57 @@ is absorbed into it. ITS-spanning amplicons have many such alleles.
 
 | Setting | Recommendation | Evidence |
 |---|---|---|
-| Orientation | Orient reads before `learn-errors`, e.g. `vsearch --orient` against a few hundred reads known to be forward | Deposited reads with primers removed arrive ~50/50 in orientation, and `remove-primers --orient` needs primers to match ([#411](https://github.com/HPCBio/dada2-rs/issues/411)) |
+| Orientation | Orient reads before `learn-errors`: `remove-primers --anchor` with three internal sites, or `vsearch --orient` against a matched reference | Deposited reads with primers removed arrive ~50/50 in orientation, and `remove-primers --orient` needs primers to match. Both methods agree on all but 3 of 3.94M reads; see [Orienting reads without primers](#orienting-reads-without-primers) |
 | Length filter | Per primer pair, from the length distribution | 519F–2241R peaks at ~3.4 kb, so the run used 3,000–5,000 bp, not the paper's 3,500 |
 | `--max-ee` | 2 | Keeps 73% of reads. At these lengths it is stricter than read quality ≥ 0.999. By-strand CCS reads (`/fwd`, `/rev`, ~23% of reads) pass at 37% |
 | `--kmer-size` | 7 | Against k = 5: dada 102 → 19.5 min, learn-errors 18 → 6 min. After bimera removal, 15 of 16 samples have identical ASV sets; one sample loses a 7-read ASV |
 | `--band` | 32 (the PacBio default) | Bands 16, 32 and 64 give identical ASVs on four samples, one per mock; 128 swaps one 16-read ASV and costs 27–42% more time |
 | Gap model | Default (ends-free, linear) | Global ends with affine gaps cost 4.3× the dada time and recovered no more indel variants ([#416](https://github.com/HPCBio/dada2-rs/issues/416)) |
+
+## Orienting reads without primers
+
+`remove-primers --anchor` orients these reads without a reference. It loses
+0.11% of reads, about three times as many as `vsearch --orient` with a reference
+built from the samples' own reads (0.04%), and the loss falls unevenly on a few
+taxa ([#411](https://github.com/HPCBio/dada2-rs/issues/411),
+[#421](https://github.com/HPCBio/dada2-rs/pull/421)).
+
+Run on all 16 raw files with three sites, given in sense-strand form:
+
+- 806R (rc): `ATTAGAWACCCBNGTAGTCC`
+- 926F: `AAACTYAAAKGAATTGRCGG`
+- 1391R (rc): `TGYACACACCGCCCGTC`
+
+| | Reads |
+|---|---:|
+| Same strand as vsearch | 3,938,187 |
+| Other strand from vsearch | 3 |
+| Unanchored | 4,456 (0.113%; vsearch oriented 3,288) |
+| Tied | 10 |
+
+The comparator's reference was 500 of each sample's own reads, chosen because
+they carry the 16S ~1390 motif, so it matched each sample better than a
+public database would. Of the three reads the two methods disagree on, two
+mapped to an ASV, and in both cases vsearch had the strand right.
+
+- **Use three sites.** Without 926F, 0.30% of reads are unanchored, 2.7× as
+  many.
+- **Most unanchored reads are real amplicons.** Between 40% and 90% of them map
+  to an ASV at ≥ 90% identity.
+- **The loss is uneven across taxa.** The worst-hit ASVs lose about 0.6% and
+  1.1% of their reads: one makes up 5% of agreeing reads but 34% of the
+  unanchored reads that map. The likely cause is that these taxa diverge
+  beyond `--max-mismatch` at some sites, so a sequencing error at the
+  remaining site leaves the read unanchored. This has not been checked per
+  site. A site that does not match casts no vote, so a read is lost only when
+  every site misses.
+
+The two methods depend on different things. vsearch counts k-mers shared
+between the whole read and a reference, so it needs a reference that covers
+the sample's taxa. Anchors match about 60 bases at three sites, so they
+need those sites to be conserved in the sample's taxa. Use vsearch when a
+matched reference exists. Use anchors when none does, or to orient and
+filter in one step, and keep the reads `--unanchored-out` sets aside.
 
 ## Indel-only alleles are absorbed
 
