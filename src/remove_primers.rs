@@ -215,9 +215,9 @@ fn is_gz(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("gz")
 }
 
-type FastqReader = fastq::io::Reader<Box<dyn BufRead>>;
+pub(crate) type FastqReader = fastq::io::Reader<Box<dyn BufRead>>;
 
-fn open_reader(path: &Path) -> io::Result<FastqReader> {
+pub(crate) fn open_reader(path: &Path) -> io::Result<FastqReader> {
     let file = File::open(path).with_path(path)?;
     let inner: Box<dyn BufRead> = if is_gz(path) {
         Box::new(BufReader::new(MultiGzDecoder::new(file)))

@@ -24,8 +24,9 @@ data use `cutadapt`; see
 
 !!! tip "Verify the primers are actually there"
     Before trusting any primer-removal result on data you did not prepare,
-    grep the raw reads for the primer — and for the reverse complement of the
-    reverse primer at the 3′ end. Metadata is not evidence, and a run that
+    run [`primer-summary`](primer-summary.md) on the raw reads, or grep them
+    for the primer and for the reverse complement of the reverse primer at
+    the 3′ end. Metadata is not evidence, and a run that
     removes 0% or 100% of reads usually means the primer string, its
     orientation, or `--rc-primer-rev` is wrong.
 
@@ -53,7 +54,8 @@ orientation flags (`--trim-fwd`, `--trim-rev`, `--orient`) cannot be combined
 with `--anchor`; the quality filters below still apply.
 
 Use several anchors, chosen inside the amplicon: a site under a primer was
-trimmed off with it. On ~4.4 kb rrn operon reads, three 16S sites left 0.11%
+trimmed off with it. [`primer-summary`](primer-summary.md) reports how often
+each candidate site occurs on each strand. On ~4.4 kb rrn operon reads, three 16S sites left 0.11%
 of reads unanchored and two left 0.30%. Both agreed with `vsearch --orient` on
 all but 3 of 3.94M reads. Most reads left unanchored were fragments that
 missed the 16S region, or reads too error-laden to pass `--max-ee`. Sites

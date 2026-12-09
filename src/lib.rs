@@ -35,6 +35,7 @@ pub mod misc;
 pub mod nwalign;
 pub mod nwalign_batch;
 pub mod primer_match;
+pub mod primer_summary;
 pub mod progress;
 pub mod pval;
 pub mod reference_eval;

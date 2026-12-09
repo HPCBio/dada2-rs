@@ -69,6 +69,7 @@ fn run() -> io::Result<()> {
     match command {
         Commands::Summary(args) => commands::qc::run_summary(args)?,
         Commands::SummaryMerge(args) => commands::qc::run_summary_merge(args)?,
+        Commands::PrimerSummary(args) => commands::qc::run_primer_summary(args)?,
         Commands::Derep(args) => commands::derep::run_derep(args)?,
         Commands::Dada(args) => commands::dada::run_dada(args)?,
         Commands::DadaPooled(args) => commands::dada::run_dada_pooled(args)?,
@@ -101,6 +102,7 @@ fn compress_level(command: &Commands) -> Option<u32> {
     let c = match command {
         Commands::Summary(a) => &a.compression,
         Commands::SummaryMerge(a) => &a.compression,
+        Commands::PrimerSummary(a) => &a.compression,
         Commands::Derep(a) => &a.compression,
         Commands::Sample(a) => &a.compression,
         Commands::LearnErrors(a) => &a.compression,
