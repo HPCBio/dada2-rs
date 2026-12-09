@@ -55,7 +55,9 @@ with `--anchor`; the quality filters below still apply.
 Use several anchors, chosen inside the amplicon: a site under a primer was
 trimmed off with it. On ~4.4 kb rrn operon reads, three 16S sites left 0.11%
 of reads unanchored and two left 0.30%. Both agreed with `vsearch --orient` on
-all but 3 of 3.94M reads; the misses fall unevenly on a few taxa. See
+all but 3 of 3.94M reads. Most reads left unanchored were fragments that
+missed the 16S region, or reads too error-laden to pass `--max-ee`. Sites
+spread along the amplicon would catch more fragments (untested). See
 [Long amplicons](../findings/long-amplicons.md#orienting-reads-without-primers).
 
 The JSON stats gain `reads_unanchored`, `reads_tied`, and
