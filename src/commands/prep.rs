@@ -4,11 +4,12 @@ use std::io;
 
 use dada2_rs::{cli, filter_trim, misc, remove_primers};
 
+use dada2_rs::primer_match::iupac_reverse_complement;
 use filter_trim::{
     FilterParams, PairedFiles, WriteOptions, filter_paired, filter_single, read_fasta_first_seq,
 };
 use misc::Tagged;
-use remove_primers::{Anchor, RemovePrimersParams, iupac_reverse_complement, remove_primers};
+use remove_primers::{Anchor, RemovePrimersParams, remove_primers};
 use serde::Serialize;
 
 use super::common::fastq_stem;
