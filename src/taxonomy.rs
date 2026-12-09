@@ -172,7 +172,12 @@ impl KmerCount for u32 {
 /// Table of `log P(kmer | genus)`, k-mer-major (`lgk[km * ngenus + g]`): the
 /// classifier's model as R's `C_assign_taxonomy2` builds it, transposed so one
 /// query k-mer reads one contiguous row of genera (#396).
-fn build_log_table(refs: &[&[u8]], ref_to_genus: &[usize], ngenus: usize, k: usize) -> Vec<f32> {
+fn build_log_table(
+    refs: &[&[u8]],
+    ref_to_genus: &[usize],
+    ngenus: usize,
+    k: usize,
+) -> Result<Vec<f32>, String> {
     let mut refs_by_genus: Vec<Vec<usize>> = vec![Vec::new(); ngenus];
     for (i, &g) in ref_to_genus.iter().enumerate() {
         refs_by_genus[g].push(i);
@@ -195,7 +200,7 @@ fn log_table_from_counts<C: KmerCount>(
     refs_by_genus: &[Vec<usize>],
     k: usize,
     genus_block: usize,
-) -> Vec<f32> {
+) -> Result<Vec<f32>, String> {
     let n_kmers = 1usize << (2 * k);
     let ngenus = refs_by_genus.len();
     let nref: usize = refs_by_genus.iter().map(Vec::len).sum();
@@ -205,9 +210,13 @@ fn log_table_from_counts<C: KmerCount>(
     // held beside the table: counts[g * n_kmers + km] is the number of genus
     // g0 + g references containing km. Each block's counts go into the table
     // k-mer-major, and n_with[km] sums them over genera.
-    let mut lgk = vec![0.0f32; n_kmers * ngenus];
+    let alloc_err = || table_alloc_error(ngenus, n_kmers);
+    let mut lgk = n_kmers
+        .checked_mul(ngenus)
+        .and_then(try_zeroed::<f32>)
+        .ok_or_else(alloc_err)?;
     let mut n_with = vec![0u32; n_kmers];
-    let mut counts = vec![C::default(); genus_block.min(ngenus) * n_kmers];
+    let mut counts = try_zeroed::<C>(genus_block.min(ngenus) * n_kmers).ok_or_else(alloc_err)?;
     for (gb, block) in refs_by_genus.chunks(genus_block).enumerate() {
         let g0 = gb * genus_block;
         let counts = &mut counts[..block.len() * n_kmers];
@@ -254,7 +263,37 @@ fn log_table_from_counts<C: KmerCount>(
                 *x = ((*x + prior) / d).ln();
             }
         });
-    lgk
+    Ok(lgk)
+}
+
+/// Bytes of the `log P(kmer | genus)` table for `ngenus` distinct taxonomy
+/// strings: 256 KB per string at k = 8, as in R (#424).
+pub fn log_table_bytes(ngenus: usize) -> usize {
+    table_bytes(ngenus, 1 << (2 * TAX_K))
+}
+
+fn table_bytes(ngenus: usize, n_kmers: usize) -> usize {
+    ngenus
+        .saturating_mul(n_kmers)
+        .saturating_mul(size_of::<f32>())
+}
+
+/// A zeroed `Vec` of `n` elements, or `None` if it cannot be allocated, so a
+/// reference too large for memory gets an error instead of an abort. The
+/// fallible reservation is only a probe: `vec!` then gets lazily zeroed pages,
+/// where filling the probe would zero the 1.34 GB SILVA table serially (+6%).
+fn try_zeroed<T: Copy + Default>(n: usize) -> Option<Vec<T>> {
+    Vec::<T>::new().try_reserve_exact(n).ok()?;
+    Some(vec![T::default(); n])
+}
+
+fn table_alloc_error(ngenus: usize, n_kmers: usize) -> String {
+    format!(
+        "Could not allocate the k-mer model: {ngenus} distinct taxonomy strings need \
+         a {:.1} GB table. End the reference headers at genus and \
+         assign species with assign-species, or use a smaller reference.",
+        table_bytes(ngenus, n_kmers) as f64 / 1e9
+    )
 }
 
 /// Call `f` once for each distinct valid k-mer of `seq`. `seen[km] == stamp`
@@ -409,7 +448,7 @@ pub fn assign_taxonomy(
     }
 
     let k = TAX_K;
-    let lgk = build_log_table(refs, ref_to_genus, ngenus, k);
+    let lgk = build_log_table(refs, ref_to_genus, ngenus, k)?;
 
     if verbose {
         eprintln!("Finished processing reference fasta.");
@@ -871,14 +910,17 @@ mod tests {
         }
         // A block of 3 genera splits the 4 into two blocks, the last partial.
         let tables = [
-            ("u16", build_log_table(&refs, &ref_to_genus, ngenus, TAX_K)),
+            (
+                "u16",
+                build_log_table(&refs, &ref_to_genus, ngenus, TAX_K).unwrap(),
+            ),
             (
                 "u32",
-                log_table_from_counts::<u32>(&refs, &refs_by_genus, TAX_K, GENUS_BLOCK),
+                log_table_from_counts::<u32>(&refs, &refs_by_genus, TAX_K, GENUS_BLOCK).unwrap(),
             ),
             (
                 "u16, blocks of 3",
-                log_table_from_counts::<u16>(&refs, &refs_by_genus, TAX_K, 3),
+                log_table_from_counts::<u16>(&refs, &refs_by_genus, TAX_K, 3).unwrap(),
             ),
         ];
         for (name, got) in tables {
@@ -928,6 +970,16 @@ mod tests {
         (max_g, max_logp)
     }
 
+    /// A table too large to allocate is an error naming the taxon count, not
+    /// an abort (#424). k = 31 makes the request overflow.
+    #[test]
+    fn oversized_table_is_an_error() {
+        let refs_by_genus = vec![Vec::new(); 3];
+        let err = log_table_from_counts::<u16>(&[], &refs_by_genus, 31, GENUS_BLOCK).unwrap_err();
+        assert!(err.contains("3 distinct taxonomy strings"), "{err}");
+        assert_eq!(log_table_bytes(70_000), 70_000 * 262_144);
+    }
+
     /// The k-mer-major kernel must pick the same genus with the same random
     /// draws as R's early-exit loop (#396). Genera 4–7 duplicate genera 0–3,
     /// so their rows are equal and every best genus is tied: without ties the
@@ -943,7 +995,7 @@ mod tests {
         let n_kmers = 1usize << (2 * TAX_K);
         let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
         let naive = naive_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
-        let lgk = build_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
+        let lgk = build_log_table(&refs, &ref_to_genus, ngenus, TAX_K).unwrap();
         let mut logp = vec![0.0f32; ngenus];
 
         let mut ties = 0;

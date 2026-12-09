@@ -135,6 +135,16 @@ The word size is fixed at 8, as in R; RDP can change it but recommends 8. The
 model table holds one value per genus per possible word, 1.34 GB for SILVA
 138.2, and grows fourfold with each step in word size.
 
+The table costs 256 KB per distinct taxonomy string, so references with tens of
+thousands of strings need tens of GB (MIDORI2 at species level, about 225 GB).
+`--verbose` reports the size, a warning is printed above 8 GB, and a table that
+cannot be allocated stops with an error rather than an abort. Ending headers at
+genus, and assigning species with [`assign-species`](assign-species.md), keeps
+it small. Unlike R, which scores the wrong genus past 65,535 strings
+([dada2#2222](https://github.com/benjjneb/dada2/issues/2222)), dada2-rs indexes
+the table in 64 bits
+([#424](https://github.com/HPCBio/dada2-rs/issues/424)).
+
 ## See also
 
 - [`assign-species`](assign-species.md) — exact-match species assignment

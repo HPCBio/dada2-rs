@@ -10,6 +10,9 @@ minor versions may carry breaking changes).
 
 ### Added
 
+- `assign-taxonomy` reports its k-mer table size under `--verbose`, warns
+  above 8 GB, and stops with an error naming the number of distinct taxonomy
+  strings when the table cannot be allocated, instead of aborting (#424).
 - `primer-summary` (Quality control; #230): reports which primers, from
   `--primer`/`--pair` flags or a `--panel` file, are found in single-end or
   paired reads, how far from the read end (heterogeneity spacers), with how
