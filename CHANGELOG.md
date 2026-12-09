@@ -219,6 +219,14 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
+- `dev/analyze_thread_sweep.py` reads each run's `--metrics-json`
+  (`dada.<READ>.metrics.json` beside the log) for the phase times, `busy`, map
+  efficiency and screen/align split (#425). Since #162 it had parsed stderr
+  lines that are no longer printed, and on a current log it crashed. Wall-time
+  tables use `phases`-level runs and warn if an arm has only
+  `--metrics-attribution` runs, whose timers slow the map. The split comes from
+  any run at `--ref-threads` that carries it. Archived pre-#162 logs still
+  parse.
 - `assign-taxonomy` and `assign-species` uppercase query and reference
   sequences as they read them, as R does (#400). Lowercase or soft-masked
   input lost every k-mer and match it held: with a lowercased training set,

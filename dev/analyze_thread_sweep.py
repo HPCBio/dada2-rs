@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analyse a dada2-rs thread sweep from `--verbose` logs (issue #152).
+"""Analyse a dada2-rs thread sweep from `--verbose` logs and `--metrics-json` (#152, #425).
 
 Answers three questions a thread sweep is run to answer, and refuses to answer
 them the wrong way:
@@ -40,9 +40,10 @@ them the wrong way:
 
    It predicts *within* a pool as well as across pools -- 16S's two reads differ
    by 17 points of screen share and have different knees -- so this is a property
-   of the workload's arithmetic intensity, not of the dataset's name.  The split
-   is printed by every verbose run, so it is usable up front.  The thread numbers
-   are specific to this machine (EPYC 7713); the ordering is what travels.
+   of the workload's arithmetic intensity, not of the dataset's name.  One run
+   with `--metrics-attribution` at the reference count gives the split, so it is
+   usable up front.  The thread numbers are specific to this machine (EPYC
+   7713); the ordering is what travels.
 
 Also reports the serial block, which is invariant to thread count -- its *share*
 rises as the map gets faster, so map optimisation walks toward the Amdahl wall
@@ -55,11 +56,26 @@ Usage:
 
 Expected layout (as produced by the sweep job scripts):
   <sweep-dir>/rep<N>/threads<T>/dada/dada.<READ>.log
+  <sweep-dir>/rep<N>/threads<T>/dada/dada.<READ>.metrics.json   (optional)
+
+The log is `dada-pooled --verbose` stderr; it carries the progress lines that
+question 2 aligns on.  The metrics file is that run's `--metrics-json`.  At the
+free `phases` level it gives run_dada, the phase times and the screen pass
+rate.  `busy`, map efficiency and the screen/align split need
+`--metrics-attribution`.  Those timers add 10-16% to the map's wall time
+(#236), so run the sweep at the `phases` level and add one extra
+`--metrics-attribution` run at `--ref-threads` for the split.  The script
+takes the split from whichever run at that count carries it, and warns when
+attribution-level wall times enter the scaling tables.
+
+Logs from before #162 carry the split as prose; those still parse when no
+metrics file sits beside them.
 """
 
 import argparse
 import collections
 import glob
+import json
 import os
 import re
 import statistics
@@ -71,13 +87,14 @@ RE_PHASES = re.compile(
     r"compare=([\d.]+)s \(map=([\d.]+)s parallel, store=([\d.]+)s serial\)\s+"
     r"shuffle=([\d.]+)s\s+bud=([\d.]+)s\s+p_update=([\d.]+)s"
 )
+# Pre-#162 prose: the split and efficiency moved to --metrics-json there.
 RE_MAPEFF = re.compile(r"map parallel efficiency: (\d+)% \(busy=(\d+)s")
 RE_SCREEN = re.compile(r"kmer screen\s+([\d.]+)s \(\s*([\d.]+)%\)")
 RE_ALIGN = re.compile(r"align total\s+([\d.]+)s \(\s*([\d.]+)%\).*?\(([\d.]+)% passed")
 
 
 class Run:
-    """One log: one (rep, threads, read)."""
+    """One log, plus its metrics file if present: one (rep, threads, read)."""
 
     def __init__(self, path):
         self.path = path
@@ -86,7 +103,46 @@ class Run:
         self.phases = None          # compare, map, store, shuffle, bud, pupdate
         self.map_eff = self.busy = None
         self.screen_pct = self.align_pct = self.pass_pct = None
+        self.measure_level = None   # from the metrics file; None for a bare log
         self._parse()
+        metrics = path[: -len(".log")] + ".metrics.json"
+        if os.path.exists(metrics):
+            self._load_metrics(metrics)
+
+    def _load_metrics(self, path):
+        """Fill the figures from `--metrics-json`, overriding the log's prose.
+
+        The percentages keep the old prose's meaning: screen and align are
+        shares of worker-busy time, with align = dp_kernel + al2subs
+        (`traceback` is a portion of `dp_kernel`, not a third term), and the
+        pass rate is aligned / screened.
+        """
+        with open(path) as fh:
+            doc = json.load(fh)
+        runs = doc.get("runs") or []
+        if len(runs) != 1:
+            sys.exit(f"{path}: {len(runs)} runs; a thread sweep is one dada-pooled run")
+        r = runs[0]
+        self.measure_level = doc.get("measure_level")
+        dada = (doc.get("pipeline") or {}).get("dada")
+        if dada is not None:
+            self.run_dada = dada
+        ph, cmp = r.get("phases") or {}, r.get("compare") or {}
+        att = cmp.get("attribution") or {}
+        if "map" in att and "store" in att:
+            self.phases = (ph["compare"], att["map"], att["store"],
+                           ph["shuffle"], ph["bud"], ph["p_update"])
+        if cmp.get("screened"):
+            self.pass_pct = 100.0 * cmp["aligned"] / cmp["screened"]
+        busy = cmp.get("busy")
+        if busy:
+            self.busy = busy
+            if cmp.get("map_parallel_efficiency") is not None:
+                self.map_eff = 100.0 * cmp["map_parallel_efficiency"]
+            split = cmp.get("split")
+            if split:
+                self.screen_pct = 100.0 * split["screen"] / busy
+                self.align_pct = 100.0 * (split["dp_kernel"] + split["al2subs"]) / busy
 
     def _parse(self):
         with open(self.path, errors="ignore") as fh:
@@ -185,6 +241,11 @@ def main():
     runs = load(args.sweep_dir)
     reads = sorted({r for r, _ in runs} if not args.read else {args.read})
     threads = sorted({t for _, t in runs})
+    # Wall-time sections use phases-level runs where an arm has any: the
+    # attribution timers slow the map, so an extra --metrics-attribution run
+    # at --ref-threads feeds section 4 without biasing sections 1-3.
+    timed = {k: [r for r in rs if r.measure_level != "attribution"] or rs
+             for k, rs in runs.items()}
 
     for read in reads:
         present = [t for t in threads if (read, t) in runs]
@@ -195,45 +256,58 @@ def main():
         # --- 1. does it scale? -------------------------------------------
         print("\n-- run_dada by thread count (mean of reps; spread = max-min of reps)")
         print(f"{'threads':>8} {'run_dada':>10} {'spread':>8} {'vs best':>9} {'reps':>5}")
-        vals = {t: mean([r.run_dada for r in runs[(read, t)]]) for t in present}
+        vals = {t: mean([r.run_dada for r in timed[(read, t)]]) for t in present}
         best = min((v, t) for t, v in vals.items() if v is not None)[1]
         for t in present:
-            sp = spread([r.run_dada for r in runs[(read, t)]])
+            sp = spread([r.run_dada for r in timed[(read, t)]])
             d = (vals[t] - vals[best]) / vals[best] * 100 if vals[t] else 0
             mark = "  <- best" if t == best else ""
             spc = f"{sp:>7.1f}%" if sp is not None else "      --"
-            print(f"{t:>8} {vals[t]:>9.1f}s {spc} {d:>+8.1f}% {len(runs[(read, t)]):>5}{mark}")
-        if all(spread([r.run_dada for r in runs[(read, t)]]) is None for t in present):
+            print(f"{t:>8} {vals[t]:>9.1f}s {spc} {d:>+8.1f}% {len(timed[(read, t)]):>5}{mark}")
+        if all(spread([r.run_dada for r in timed[(read, t)]]) is None for t in present):
             print("  NOTE: single replicate per arm -- differences below ~2% are not"
                   " distinguishable from run-to-run variation.")
+        attr = sorted({t for t in present for r in timed[(read, t)]
+                       if r.measure_level == "attribution"})
+        if attr:
+            print(f"  WARNING: the {', '.join(map(str, attr))}-thread figures come from"
+                  " --metrics-attribution runs only; their per-comparison timers add"
+                  " 10-16% to the map (#236), so they are not comparable with"
+                  " phases-level arms.")
 
         # --- 2. serial block ---------------------------------------------
         print("\n-- serial block (store+shuffle+bud+p_update): invariant in seconds,"
               " rising in share")
         print(f"{'threads':>8} {'serial':>10} {'share':>8} {'map':>10} {'busy':>10} {'map eff':>8}")
         for t in present:
-            rs = runs[(read, t)]
+            rs = timed[(read, t)]
             s, rd = mean([r.serial for r in rs]), vals[t]
             mp = mean([r.phases[1] for r in rs if r.phases])
             bz, me = mean([r.busy for r in rs]), mean([r.map_eff for r in rs])
             if None in (s, rd, mp):
                 continue
-            print(f"{t:>8} {s:>9.1f}s {s / rd * 100:>7.1f}% {mp:>9.1f}s "
-                  f"{bz:>9.0f} {me:>7.0f}%")
+            bzc = f"{bz:>9.0f}" if bz is not None else f"{'--':>9}"
+            mec = f"{me:>7.0f}%" if me is not None else f"{'--':>8}"
+            print(f"{t:>8} {s:>9.1f}s {s / rd * 100:>7.1f}% {mp:>9.1f}s {bzc} {mec}")
         print("  Amdahl cap on further map work = run_dada / serial.")
+        print("  busy and map eff need --metrics-attribution; '--' = not measured.")
 
         # --- 3. where does it land? --------------------------------------
-        maxcl = min(max(cl for _, cl in r.progress)
-                    for t in present for r in runs[(read, t)] if r.progress)
-        edges = [round(maxcl * i / args.segments) for i in range(args.segments + 1)]
-        print(f"\n-- marginal seconds per cluster segment (aligned by CLUSTER, not by t=)")
+        ends = [max(cl for _, cl in r.progress)
+                for t in present for r in timed[(read, t)] if r.progress]
+        edges = ([round(min(ends) * i / args.segments) for i in range(args.segments + 1)]
+                 if ends else [])
+        print("\n-- marginal seconds per cluster segment (aligned by CLUSTER, not by t=)")
+        if not ends:
+            print("   no progress lines in these logs (a run shorter than the"
+                  " progress interval prints none)")
         head = "".join(f"{t:>9}" for t in present)
         print(f"{'segment':>15}{head}   {present[-1]} vs {present[0]}")
         for a, b in zip(edges, edges[1:]):
             row, ok = {}, True
             for t in present:
                 xs = []
-                for r in runs[(read, t)]:
+                for r in timed[(read, t)]:
                     ta = r.time_to(a) if a else 0.0
                     tb = r.time_to(b)
                     if ta is None or tb is None:
@@ -249,8 +323,13 @@ def main():
 
         # --- 4. why? -----------------------------------------------------
         ref = args.ref_threads if (read, args.ref_threads) in runs else present[0]
-        r0 = runs[(read, ref)][0]
-        if r0.screen_pct is not None:
+        r0 = next((r for r in runs[(read, ref)] if r.screen_pct is not None), None)
+        if r0 is None:
+            print(f"\n-- map composition: no run at {ref} threads carries the"
+                  " screen/align split.")
+            print(f"   Add one dada-pooled run at {ref} threads with --metrics-json"
+                  " and --metrics-attribution.")
+        else:
             print(f"\n-- map composition at {ref} threads (predicts the knee)")
             if ref != args.ref_threads:
                 print(f"   WARNING: {args.ref_threads} threads not in this sweep; "
