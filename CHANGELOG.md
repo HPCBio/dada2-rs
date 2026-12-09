@@ -10,6 +10,20 @@ minor versions may carry breaking changes).
 
 ### Added
 
+- `primer-summary` (Quality control; #230): reports which primers, from
+  `--primer`/`--pair` flags or a `--panel` file, are found in single-end or
+  paired reads, how far from the read end (heterogeneity spacers), with how
+  many mismatches, and in which orientation. `--max-offset` (default 10) keeps
+  internal sites out of the pair and orientation counts. It scans the first
+  10,000 reads by default (`--max-reads 0` for all). On the 60 PRJNA1504839
+  NovaSeq runs it found 341F/805R (V3–V4) where the metadata says 515F/806R.
+  See [`primer-summary`](docs/commands/primer-summary.md).
+- `remove-primers --anchor` (#411): orients reads without trimming, by majority
+  vote of internal anchor sites (and `--primer-fwd`/`--primer-rev`, if given).
+  Reads with no anchor hit, or a tied vote, are dropped, or written to
+  `--unanchored-out`. On 3.94M full-length RRN reads it disagreed with
+  `vsearch --orient` on 3. See
+  [`remove-primers` → Orient-only mode](docs/commands/remove-primers.md#orient-only-mode).
 - `dada` accepts `--output-dir` with a single input and writes
   `{dir}/{sample}.json`, as `dada-pooled` and `dada-pseudo` do (#305); the output
   is byte-identical to `-o`. `--sample-name`, `--aux-outputs` and
