@@ -5,7 +5,7 @@
 This page answers both from measurement rather than from the usual advice, which
 is "use all your cores." On one of our benchmark pools that advice costs 5% of
 wall time, and on another it leaves 45% on the table. The difference is a
-property of your data that `--verbose` already prints.
+property of your data that one instrumented run measures.
 
 !!! warning "This guide is incomplete by construction"
     Every number here comes from four benchmark arms on one machine. Your
@@ -16,12 +16,21 @@ property of your data that `--verbose` already prints.
 
 ## The one number that predicts the rest
 
-`dada-pooled --verbose` reports how the denoiser's inner loop divides:
+`dada-pooled --metrics-json m.json --metrics-attribution` records how the
+denoiser's inner loop divides, in `runs[0].compare.split` (see
+[run metrics](commands/metrics-json.md)). The attribution timers slow the run,
+so measure on one run and then drop the flag. `--verbose` no longer prints
+this table (#162) and no longer turns the timers on (#236). The older stderr
+form showed the same split:
 
 ```
 [dada]   kmer screen  11078.36s (50.8%)    11605515622 comps    955 ns/comp  (every comparison)
 [dada]   align total   9088.68s (41.7%)      522407633 comps  17398 ns/comp  (4.5% passed the screen)
 ```
+
+The screen share is `split.screen` as a fraction of `screen + dp_kernel +
+al2subs + other` (`traceback` is already inside `dp_kernel`). The pass rate is
+`compare.aligned / compare.screened`, which every `--metrics-json` run records.
 
 Those two shares behave completely differently:
 

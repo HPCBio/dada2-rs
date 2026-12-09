@@ -337,7 +337,6 @@ breakdown on stderr (also captured in the harness `*.log` files):
 ```
 ALIGN: 123456 aligns, 654321 shrouded (1000 raw).
 [dada] phase times (serial except compare-map): compare=12.3s (map=11.0s parallel, store=1.3s serial)  shuffle=0.4s  bud=0.2s  p_update=0.3s
-[dada] map parallel efficiency: 74% (busy=320s / map=11.0s × 24 threads)
 ```
 
 - **`ALIGN`** — alignments performed vs *shrouded* (skipped by the k-mer
@@ -346,8 +345,11 @@ ALIGN: 123456 aligns, 654321 shrouded (1000 raw).
 - **`phase times`** — only `compare-map` is parallel. `shuffle`, `bud`,
   `p_update`, and the `store` half of compare are **serial**. If those dominate,
   you are Amdahl-bound on the greedy cluster-building backbone, not on the map.
-- **`map parallel efficiency`** — how well the parallel region itself uses
-  threads; well below 100% means in-region load imbalance.
+- **`map_parallel_efficiency`** — how well the parallel region itself uses
+  threads; well below 100% means in-region load imbalance. It is not printed:
+  it needs the per-comparison timers, so it is in
+  [`--metrics-json`](commands/metrics-json.md) only with `--metrics-attribution`,
+  which slows the run. Since #236 `--verbose` no longer turns those timers on.
 
 **Error-model parameter warning.** `dada*` records the alignment params in the
 error-model JSON and warns when the denoise params disagree:
@@ -574,8 +576,8 @@ data](tuning-for-your-data.md#memory-placement-numa).
 2. **Single mode, both stacks:** `--pool {true|false|pseudo} --run-r` →
    read the `HEADLINE` and `summary.csv`.
 3. **Diagnose under-utilization:** look at the `cores` column; for a deeper view
-   run one denoise with `--verbose` and read the `[dada] phase times` /
-   `map parallel efficiency` lines.
+   run one denoise with `--verbose` and read the `[dada] phase times` line, or
+   with `--metrics-json --metrics-attribution` for `map_parallel_efficiency`.
 4. **Quantify scaling:** `--thread-sweep` (thread scaling) and
    `--sample-jobs-sweep` (samples-in-flight, with `peak_rss`).
 5. **Validate results:** `compare_asvs.py` / `compare_errors.R` before reporting.

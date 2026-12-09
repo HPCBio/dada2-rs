@@ -141,7 +141,11 @@ different switches: `MeasureLevel::Attribution` costs 2-4 `Instant::now()` calls
 per comparison, so it must never be turned on by a printing flag alone. When
 you touch a `verbose: bool` parameter, check whether it drives a *print* or a
 *measurement* — `b_compare`'s drives a print, and conflating the two was a real
-regression.
+regression. `resolve_measure_level` takes no `verbose` argument (#236): until
+then `--verbose` implied attribution, and a `verbose`-gated block ran the
+screen-occupancy pass over every raw's k-mers. Keep `verbose` blocks to
+printing; the resident-footprint walk (one read of each raw's lengths) is the
+only computation left in one.
 
 `dev/check_metrics_superset.py` gates removing any prose line: it maps each
 topic to the JSON path that must carry it and exits non-zero when one has no

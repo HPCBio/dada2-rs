@@ -78,9 +78,10 @@ encode each sequence, precompute quality sums, and assign the `kmer8` presence
 screen plus `kord`.
 
 !!! note "Verbose only"
-    This step also prints the resident-footprint and k-mer fill/diversity
-    diagnostics (issues 32 and 43). Instrumentation only — no effect on the
-    partition.
+    Under `--verbose` this step also prints the resident footprint (issue 32).
+    The k-mer fill/diversity diagnostics (issue 43) are computed only for
+    `--metrics-json`, as `screen_occupancy` (#236). Instrumentation only — no
+    effect on the partition.
 
 ### 3. Call `run_dada`
 
@@ -198,10 +199,12 @@ byte-identical to looping `b_shuffle2`.
 Reprice p-values for clusters flagged `update_e` and refresh the bud caches,
 which is exactly what step E consumes on the next turn of the loop.
 
-!!! note "Verbose phase accounting"
-    The tail block at [`dada.rs:777-863`][sV] prints phase times, map parallel
-    efficiency, shuffle redundancy, bud-combine volume and p-update churn — the
-    instrumentation behind the issue-85 and issue-87 gating decisions. See
+!!! note "Phase accounting"
+    The tail block (at [`dada.rs:777-863`][sV] when this was written) prints the
+    phase times under `--verbose`. Map parallel efficiency, shuffle redundancy,
+    bud-combine volume and p-update churn, the instrumentation behind the
+    issue-85 and issue-87 gating decisions, are in
+    [`--metrics-json`](commands/metrics-json.md) since #162. See
     [Pooled `dada`'s serial phases](findings/pooled-serial-phases.md).
 
 ## Where each threshold acts

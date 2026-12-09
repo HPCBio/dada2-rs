@@ -668,9 +668,9 @@ pub fn dada_uniques_cached(
                     },
                 );
 
-                if let Some(occ) = screen_occupancy(&raws, params, None) {
-                    print_screen_occupancy(&occ, nr);
-                }
+                // Screen occupancy is not printed: it is a serial pass over every
+                // raw's k-mers, and `runs[].screen_occupancy` carries it under
+                // `--metrics-json` (#236).
             }
             raws
         }
@@ -1161,9 +1161,8 @@ struct ProgressMark {
     aligned: u64,
 }
 
-/// Screen fill and pooled diversity (#43), shared by `--verbose` and
-/// `--metrics-json` so the two cannot disagree. `None` when no raw carries a
-/// screen.
+/// Screen fill and pooled diversity (#43), for `--metrics-json`. `None` when no
+/// raw carries a screen.
 ///
 /// k-mer: low per-raw fill flags low-complexity sequence; high sharing is a
 /// tight homologous amplicon, while low sharing with high occupancy flags
@@ -1238,34 +1237,6 @@ fn screen_occupancy(
     }
 
     (occ.kmer.is_some() || occ.minimizer.is_some()).then_some(occ)
-}
-
-fn print_screen_occupancy(occ: &crate::metrics::ScreenOccupancy, nr: usize) {
-    if let Some(m) = &occ.minimizer {
-        eprintln!(
-            "[dada] minimizer sketch: mean {:.0} entries/raw, density {:.3} \
-             (winnowing predicts {:.3} at w={}), {} raws unsketchable \
-             (screen bypassed)",
-            m.mean_entries, m.density, m.winnowing_density, m.w, m.unsketchable,
-        );
-        eprintln!(
-            "[dada] minimizer pooled diversity: {} distinct minimizers, \
-             mean sharing {:.1}× across {nr} uniques",
-            m.union, m.mean_sharing,
-        );
-    }
-    if let Some(m) = &occ.kmer {
-        eprintln!(
-            "[dada] kmer8 fill: mean {:.0} / {:.0} distinct k-mers/raw \
-             ({:.1}% of positional max), {:.1}% of dense 4^k [k={}]",
-            m.mean_distinct_kmers, m.mean_positional, m.positional_pct, m.dense_pct, m.k,
-        );
-        eprintln!(
-            "[dada] kmer8 pooled diversity: {} distinct k-mers \
-             ({:.1}% of 4^k space), mean sharing {:.0}× across {nr} uniques",
-            m.union, m.union_pct, m.mean_sharing,
-        );
-    }
 }
 
 pub fn run_dada(raws: Vec<Raw>, params: &DadaParams) -> B {
@@ -1808,15 +1779,27 @@ pub fn run_dada(raws: Vec<Raw>, params: &DadaParams) -> B {
                 // serial time that ran single-threaded, divided by the window.
                 // Same construction as the end-of-run figure, so the lines and
                 // the total are directly comparable.
-                let eff = if wall > 0.0 {
-                    (busy + (wall - map).max(0.0)) / wall
+                //
+                // `busy` comes from the per-comparison timers, so without
+                // `--metrics-attribution` it is zero and both figures would be
+                // wrong rather than absent (#236): omit them instead.
+                let busy_figs = if params.measure.attribution() {
+                    let eff = if wall > 0.0 {
+                        (busy + (wall - map).max(0.0)) / wall
+                    } else {
+                        0.0
+                    };
+                    let map_eff = if map > 0.0 {
+                        busy / (map * nthreads as f64)
+                    } else {
+                        0.0
+                    };
+                    format!(
+                        "  eff cores {eff:.1}/{nthreads}  map eff {:.0}%",
+                        map_eff * 100.0
+                    )
                 } else {
-                    0.0
-                };
-                let map_eff = if map > 0.0 {
-                    busy / (map * nthreads as f64)
-                } else {
-                    0.0
+                    String::new()
                 };
                 let align_frac = if screened > 0 {
                     aligned as f64 / screened as f64 * 100.0
@@ -1825,8 +1808,8 @@ pub fn run_dada(raws: Vec<Raw>, params: &DadaParams) -> B {
                 };
                 eprintln!(
                     "\n[dada] progress t={:.0}s cluster {} (+{} in {:.0}s): \
-                     map={:.1}s store={:.1}s shuffle={:.1}s bud+pupd={:.1}s  \
-                     eff cores {:.1}/{}  map eff {:.0}%  align {:.2}%",
+                     map={:.1}s store={:.1}s shuffle={:.1}s bud+pupd={:.1}s{busy_figs}  \
+                     align {:.2}%",
                     now.as_secs_f64(),
                     bb.clusters.len(),
                     bb.clusters.len() - mark.clusters,
@@ -1835,9 +1818,6 @@ pub fn run_dada(raws: Vec<Raw>, params: &DadaParams) -> B {
                     store,
                     shuffle,
                     other,
-                    eff,
-                    nthreads,
-                    map_eff * 100.0,
                     align_frac,
                 );
                 mark = ProgressMark {

@@ -246,9 +246,11 @@ None of these change the ASVs.
 
 **`--verbose`** — the run's shape and results to stderr: CPU allocation,
 alignment backend, active tuning gates, resident footprint, the index decision,
-a phase-times one-liner, and per-cluster progress. The phase attribution and
-optimisation counters are not printed; pass
-[`--metrics-json`](metrics-json.md) for those.
+a phase-times one-liner, a `[derep] <input>: N reads -> N uniques` line per
+input, and per-cluster progress. The phase attribution, optimisation counters
+and screen occupancy are not printed; pass
+[`--metrics-json`](metrics-json.md) for those. Since #236 `--verbose` no longer
+switches on the per-comparison timers of `--metrics-attribution`.
 
 Under `--sample-jobs > 1` the per-round progress records are prefixed with the
 sample that produced them, since concurrent output is otherwise
