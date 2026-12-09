@@ -629,6 +629,55 @@ fn primer_summary_paired_and_single() {
         (1.into(), 1.into())
     );
 
+    // --max-offset 2 drops F behind its 3 bp spacer from the pair counts only.
+    fn site_count(v: &serde_json::Value, mate: &str, primer: &str) -> u64 {
+        v["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["mate"] == mate && s["primer"] == primer && s["strand"] == "sense")
+            .unwrap()["reads"]
+            .as_u64()
+            .unwrap()
+    }
+    let near = dir.join("near.json");
+    let paired_args = |extra: &[&str], out: &Path| {
+        let mut a = vec![
+            "primer-summary".to_string(),
+            "--fwd".into(),
+            r1.to_str().unwrap().into(),
+            "--rev".into(),
+            r2.to_str().unwrap().into(),
+            "--panel".into(),
+            panel.to_str().unwrap().into(),
+            "-o".into(),
+            out.to_str().unwrap().into(),
+        ];
+        a.extend(extra.iter().map(|s| s.to_string()));
+        a
+    };
+    let args = paired_args(&["--max-offset", "2"], &near);
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let v = json(&near);
+    assert_eq!(v["max_offset"], 2);
+    let p = &v["pairs"][0];
+    assert_eq!(
+        (p["forward"].clone(), p["complete_forward"].clone()),
+        (1.into(), 0.into())
+    );
+    assert_eq!(
+        site_count(&v, "R1", "F"),
+        1,
+        "the per-site table keeps the hit"
+    );
+    let any = dir.join("any.json");
+    let args = paired_args(&["--max-offset", "Inf"], &any);
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(json(&any)["max_offset"].is_null());
+    let args = paired_args(&["--max-offset", "far"], &any);
+    let err = run_expect_err(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(err.contains("not a base count"), "{err}");
+
     let err = run_expect_err(&["primer-summary", "--fwd", r1.to_str().unwrap()]);
     assert!(err.contains("no primers"), "{err}");
 }

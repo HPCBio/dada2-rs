@@ -452,6 +452,7 @@ pub(crate) fn run_primer_summary(args: cli::PrimerSummaryArgs) -> io::Result<()>
         panel,
         max_mismatch,
         allow_indels,
+        max_offset,
         threads,
         output,
         tsv,
@@ -463,6 +464,7 @@ pub(crate) fn run_primer_summary(args: cli::PrimerSummaryArgs) -> io::Result<()>
         max_mismatch,
         allow_indels,
         max_reads,
+        max_offset: max_offset.0,
         threads,
     };
     let summary = primer_summary(&fwd, rev.as_deref(), &panel, &params)?;

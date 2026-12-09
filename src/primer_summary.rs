@@ -164,7 +164,9 @@ pub struct CombinationOut {
 /// Orientation of reads (or pairs) relative to one primer pair. Forward
 /// evidence: the forward primer as given, or the reverse primer's reverse
 /// complement, in a single read; the forward primer in R1 or the reverse
-/// primer in R2 for pairs. Reverse evidence is the mirror image.
+/// primer in R2 for pairs. Reverse evidence is the mirror image. Only hits
+/// within `max_offset` of their read end count: an internal site matching a
+/// primer is not evidence that the primer amplified the read.
 #[derive(Serialize, Default, Clone, Copy)]
 pub struct OrientationOut {
     /// Forward evidence only.
@@ -195,6 +197,8 @@ pub struct PrimerSummary {
     pub paired: bool,
     pub max_mismatch: usize,
     pub allow_indels: bool,
+    /// Pair and orientation counts use hits this close to a read end; null = any.
+    pub max_offset: Option<usize>,
     pub primers: Vec<PrimerOut>,
     pub sites: Vec<SiteOut>,
     pub combinations: Vec<CombinationOut>,
@@ -224,6 +228,7 @@ struct Acc {
     combos: HashMap<String, u64>,
     pairs: Vec<OrientationOut>,
     all: OrientationOut,
+    max_offset: Option<usize>,
 }
 
 fn strand_idx(s: Strand) -> usize {
@@ -231,10 +236,6 @@ fn strand_idx(s: Strand) -> usize {
         Strand::Sense => 0,
         Strand::Antisense => 1,
     }
-}
-
-fn has(hits: &[Hit], site: usize, strand: Strand) -> bool {
-    hits.iter().any(|h| h.site == site && h.strand == strand)
 }
 
 fn pattern(hits: &[Hit], panel: &Panel) -> String {
@@ -261,7 +262,7 @@ fn tally(o: &mut OrientationOut, fwd: bool, rev: bool, complete_fwd: bool, compl
 }
 
 impl Acc {
-    fn new(panel: &Panel, mates: usize) -> Self {
+    fn new(panel: &Panel, mates: usize, max_offset: Option<usize>) -> Self {
         let nsites = panel.primers.len();
         Acc {
             nsites,
@@ -271,7 +272,16 @@ impl Acc {
             combos: HashMap::new(),
             pairs: vec![OrientationOut::default(); panel.pairs.len()],
             all: OrientationOut::default(),
+            max_offset,
         }
+    }
+
+    /// Whether `site` was found on `strand` close enough to a read end to
+    /// count as a primer for pair and orientation evidence.
+    fn has(&self, hits: &[Hit], site: usize, strand: Strand) -> bool {
+        hits.iter().any(|h| {
+            h.site == site && h.strand == strand && self.max_offset.is_none_or(|m| h.offset <= m)
+        })
     }
 
     fn add_hits(&mut self, mate: usize, hits: &[Hit]) {
@@ -293,8 +303,14 @@ impl Acc {
         let (mut any_f, mut any_r) = (false, false);
         let (mut any_cf, mut any_cr) = (false, false);
         for (k, &(f, r)) in panel.pairs.iter().enumerate() {
-            let (fs, fa) = (has(hits, f, Strand::Sense), has(hits, f, Strand::Antisense));
-            let (rs, ra) = (has(hits, r, Strand::Sense), has(hits, r, Strand::Antisense));
+            let (fs, fa) = (
+                self.has(hits, f, Strand::Sense),
+                self.has(hits, f, Strand::Antisense),
+            );
+            let (rs, ra) = (
+                self.has(hits, r, Strand::Sense),
+                self.has(hits, r, Strand::Antisense),
+            );
             let (fwd, rev) = (fs || ra, rs || fa);
             let (cf, cr) = (fs && ra, rs && fa);
             tally(&mut self.pairs[k], fwd, rev, cf, cr);
@@ -312,8 +328,14 @@ impl Acc {
         let (mut any_f, mut any_r) = (false, false);
         let (mut any_cf, mut any_cr) = (false, false);
         for (k, &(f, r)) in panel.pairs.iter().enumerate() {
-            let (f1, r1) = (has(h1, f, Strand::Sense), has(h1, r, Strand::Sense));
-            let (f2, r2) = (has(h2, f, Strand::Sense), has(h2, r, Strand::Sense));
+            let (f1, r1) = (
+                self.has(h1, f, Strand::Sense),
+                self.has(h1, r, Strand::Sense),
+            );
+            let (f2, r2) = (
+                self.has(h2, f, Strand::Sense),
+                self.has(h2, r, Strand::Sense),
+            );
             let (fwd, rev) = (f1 || r2, r1 || f2);
             let (cf, cr) = (f1 && r2, r1 && f2);
             tally(&mut self.pairs[k], fwd, rev, cf, cr);
@@ -329,6 +351,8 @@ pub struct ScanParams {
     pub allow_indels: bool,
     /// Reads (or pairs) to scan from the start of the input; 0 scans all.
     pub max_reads: usize,
+    /// See [`PrimerSummary::max_offset`].
+    pub max_offset: Option<usize>,
     pub threads: usize,
 }
 
@@ -361,7 +385,7 @@ pub fn primer_summary(
         params.max_reads
     };
     let mates = if rev.is_some() { 2 } else { 1 };
-    let mut acc = Acc::new(panel, mates);
+    let mut acc = Acc::new(panel, mates, params.max_offset);
 
     let mut r1 = open_reader(fwd)?;
     let mut r2 = rev.map(open_reader).transpose()?;
@@ -454,6 +478,7 @@ pub fn primer_summary(
         paired: mates == 2,
         max_mismatch: params.max_mismatch,
         allow_indels: params.allow_indels,
+        max_offset: params.max_offset,
         primers: panel
             .primers
             .iter()
@@ -542,7 +567,7 @@ mod tests {
             offset: 0,
             mismatches: 0,
         };
-        let mut acc = Acc::new(&p, 1);
+        let mut acc = Acc::new(&p, 1, None);
         // Complete forward read, reverse read, forward primer only, nothing.
         acc.add_single(&p, &[hit(0, Strand::Sense), hit(1, Strand::Antisense)]);
         acc.add_single(&p, &[hit(1, Strand::Sense), hit(0, Strand::Antisense)]);
@@ -568,7 +593,7 @@ mod tests {
             offset: 0,
             mismatches: 0,
         };
-        let mut acc = Acc::new(&p, 2);
+        let mut acc = Acc::new(&p, 2, None);
         acc.add_paired(&p, &[hit(0)], &[hit(1)]); // directional
         acc.add_paired(&p, &[hit(1)], &[hit(0)]); // swapped
         acc.add_paired(&p, &[hit(0)], &[]); // R2 primer missed
@@ -578,6 +603,25 @@ mod tests {
             (2, 1, 1, 1)
         );
         assert_eq!(acc.combos["R1[F+] R2[R+]"], 1);
+        assert_eq!(acc.combos["R1[F+] R2[]"], 1);
+    }
+
+    #[test]
+    fn max_offset_excludes_internal_hits_from_pairs_only() {
+        let p = panel(&["F=AACCGGTT", "R=TTGGCAAC"], &["F,R"]);
+        let hit = |site, offset| Hit {
+            site,
+            strand: Strand::Sense,
+            offset,
+            mismatches: 0,
+        };
+        let mut acc = Acc::new(&p, 2, Some(10));
+        acc.add_paired(&p, &[hit(0, 3)], &[hit(1, 0)]); // spacer: counts
+        acc.add_paired(&p, &[hit(0, 150)], &[]); // internal: does not
+        let o = acc.pairs[0];
+        assert_eq!((o.forward, o.neither, o.complete_forward), (1, 1, 1));
+        // Both hits stay in the per-site table and the patterns.
+        assert_eq!(acc.sites[0].reads, 2);
         assert_eq!(acc.combos["R1[F+] R2[]"], 1);
     }
 }

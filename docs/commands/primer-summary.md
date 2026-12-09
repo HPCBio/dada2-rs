@@ -24,7 +24,12 @@ orientation is often incomplete or wrong
   front of it. `remove-primers` finds it anywhere in the read, but
   position-based trimming would cut in the wrong place.
 - **Is it the documented primer?** A primer that matches mostly with one or
-  two mismatches is probably not the one in the metadata.
+  two mismatches is probably not the one in the metadata. On the
+  PRJNA1504839 NovaSeq 16S runs, documented as 515F/806R:
+  - 341F sits at the start of R1, behind 0–3 bp spacers.
+  - 515F occurs only 150–177 bases in.
+  - The documented 806R needs a mismatch in 96% of reads, where the 805R
+    actually used matches exactly.
 - **Is the library directional?** Paired reads with the reverse primer in R1
   and the forward primer in R2 mean mixed-orientation (non-directional)
   library prep.
@@ -33,8 +38,8 @@ orientation is often incomplete or wrong
 
 It also helps choose orientation anchors for
 [`remove-primers --anchor`](remove-primers.md#orient-only-mode): pass
-candidate internal sites as primers and compare their sense and antisense hit
-rates.
+candidate internal sites as primers with `--max-offset any`, and compare their
+sense and antisense hit rates.
 
 ## Input
 
@@ -68,6 +73,13 @@ primer  ITS4       TCCTCCGCTTATTGATATGC
 pair    ITS3-KYO2  ITS4
 ```
 
+**`--max-offset`** (default 10) — for the `pairs` and `orientation` counts, a
+primer counts only when it starts within this many bases of its read end. A
+site that matches a primer 150 bases into a read did not amplify it, and
+counting it would make a documented but unused pair look present. `any` (or
+`Inf`) removes the limit. The `sites` table and the hit patterns always keep
+every hit, so internal sites and read-through stay visible.
+
 **`--max-mismatch`** (default 2) and **`--allow-indels`** — the matching
 tolerance. They mean the same as in [`remove-primers`](remove-primers.md).
 
@@ -92,6 +104,7 @@ The JSON holds:
 | Field | Meaning |
 |---|---|
 | `reads_scanned` | Reads, or pairs when `paired` is true |
+| `max_offset` | The `--max-offset` used for `pairs` and `orientation`; `null` means no limit |
 | `sites` | One entry per mate (`read`, or `R1` / `R2`), primer and strand: `reads`, `fraction`, and `offsets` and `mismatches` histograms |
 | `combinations` | The 20 commonest hit patterns, then `combinations_other` for the rest |
 | `pairs` | Per `--pair`: reads or pairs in each orientation |
@@ -107,7 +120,8 @@ contributes at most one hit per strand: the leftmost match.
 A pattern lists each hit as `NAME+` (sense) or `NAME-` (antisense), with
 `R1[…] R2[…]` for pairs; `none` means no primer was found.
 
-Orientation counts evidence for each direction:
+Orientation counts evidence for each direction, from hits within
+`--max-offset`:
 
 - **Single-end reads:** forward evidence is the forward primer as given, or
   the reverse primer's reverse complement. Reverse evidence is the mirror

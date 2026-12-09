@@ -707,6 +707,19 @@ pub struct SummaryMergeArgs {
     pub report: bool,
 }
 
+/// `--max-offset` value: a base count, or no limit.
+#[derive(Clone, Copy, Debug)]
+pub struct MaxOffset(pub Option<usize>);
+
+fn parse_max_offset(s: &str) -> Result<MaxOffset, String> {
+    if ["any", "inf"].contains(&s.to_ascii_lowercase().as_str()) {
+        return Ok(MaxOffset(None));
+    }
+    s.parse()
+        .map(|n| MaxOffset(Some(n)))
+        .map_err(|_| format!("`{s}` is not a base count or `any`"))
+}
+
 /// Arguments for [`Commands::PrimerSummary`].
 #[derive(Args)]
 pub struct PrimerSummaryArgs {
@@ -745,6 +758,11 @@ pub struct PrimerSummaryArgs {
     /// Also allow indels when matching primers (edit distance; slower)
     #[arg(long, help_heading = H_PRIMER)]
     pub allow_indels: bool,
+
+    /// Pairs count only primers this close to a read end; `any` (or `Inf`) for no limit
+    #[arg(long, default_value = "10", value_name = "N|any", value_parser = parse_max_offset,
+          help_heading = H_PRIMER)]
+    pub max_offset: MaxOffset,
 
     /// Number of threads for primer matching
     #[arg(long, default_value_t = 1, help_heading = H_PERF)]
