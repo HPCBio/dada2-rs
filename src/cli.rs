@@ -1156,8 +1156,17 @@ pub struct RemovePrimersArgs {
     pub phred_offset: u8,
 
     /// Forward primer, 5'->3' (IUPAC ambiguity codes accepted)
-    #[arg(long, help_heading = H_PRIMER)]
-    pub primer_fwd: String,
+    #[arg(long, required_unless_present = "anchor", help_heading = H_PRIMER)]
+    pub primer_fwd: Option<String>,
+
+    /// Orient-only: vote on strand by this sense-strand site (repeatable); no trimming
+    #[arg(
+        long,
+        value_name = "SITE",
+        conflicts_with_all = ["trim_fwd", "trim_rev", "orient"],
+        help_heading = H_PRIMER
+    )]
+    pub anchor: Vec<String>,
 
     /// Reverse primer, 5'->3'; omit to skip reverse primer detection
     #[arg(long, help_heading = H_PRIMER)]
@@ -1274,6 +1283,10 @@ pub struct RemovePrimersArgs {
     /// Output FASTQ file
     #[arg(long, short = 'f', help_heading = H_OUTPUT)]
     pub fout: PathBuf,
+
+    /// With --anchor: write unanchored reads here instead of dropping them
+    #[arg(long, requires = "anchor", help_heading = H_OUTPUT)]
+    pub unanchored_out: Option<PathBuf>,
 
     /// Gzip-compress the output FASTQ file
     #[arg(

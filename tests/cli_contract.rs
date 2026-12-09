@@ -397,3 +397,107 @@ fn true_default_bool_flags_accept_false() {
         assert_eq!(gz(&filt), want, "filter-and-trim {flag:?}");
     }
 }
+
+/// Orient-only mode (#411): `--anchor` sites, and any primers given with them,
+/// vote on each read's strand; nothing is trimmed, ties are dropped and
+/// unanchored reads go to `--unanchored-out`.
+#[test]
+fn remove_primers_anchor_orient_only() {
+    let dir = scratch("anchor_orient");
+    let rc = |s: &str| -> String {
+        s.chars()
+            .rev()
+            .map(|c| match c {
+                'A' => 'T',
+                'C' => 'G',
+                'G' => 'C',
+                _ => 'A',
+            })
+            .collect()
+    };
+    let primer = "AGAGTTTGATCCTGGCTCAG";
+    let a1 = "GTGCCAGCCGCCGCGGTAA";
+    let a2 = "ATTAGATACCCTGGTAGTCC";
+    let fill = "CTTGACATCCAGTAGAGCTCAAGG";
+    let sense = format!("{fill}{a1}{fill}{a2}{fill}");
+    let reads = [
+        ("sense", sense.clone()),
+        ("anti", rc(&sense)),
+        ("none", format!("{fill}{fill}")),
+        ("tie", format!("{a1}{fill}{}", rc(a2))),
+        ("primer_only", rc(&format!("{primer}{fill}"))),
+    ];
+    let fq = dir.join("in.fq");
+    let text: String = reads
+        .iter()
+        .map(|(id, s)| format!("@{id}\n{s}\n+\n{}\n", "I".repeat(s.len())))
+        .collect();
+    std::fs::write(&fq, text).unwrap();
+    let (out, side, json) = (
+        dir.join("out.fq"),
+        dir.join("unanchored.fq"),
+        dir.join("stats.json"),
+    );
+    let fq = fq.to_str().unwrap();
+    run(&[
+        "remove-primers",
+        fq,
+        "--anchor",
+        a1,
+        "--anchor",
+        a2,
+        "--primer-fwd",
+        primer,
+        "--max-mismatch",
+        "1",
+        "--compress=false",
+        "--fout",
+        out.to_str().unwrap(),
+        "--unanchored-out",
+        side.to_str().unwrap(),
+        "-o",
+        json.to_str().unwrap(),
+    ]);
+    let seqs = |p: &Path| -> Vec<String> {
+        let t = std::fs::read_to_string(p).unwrap();
+        t.lines().skip(1).step_by(4).map(String::from).collect()
+    };
+    let primer_read = format!("{primer}{fill}");
+    assert_eq!(seqs(&out), [sense.clone(), sense, primer_read]);
+    assert_eq!(seqs(&side), [format!("{fill}{fill}")]);
+    let stats: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    for (key, want) in [
+        ("reads_in", 5),
+        ("reads_out", 3),
+        ("reads_reoriented", 2),
+        ("reads_unanchored", 1),
+        ("reads_tied", 1),
+        ("reads_discordant", 0),
+    ] {
+        assert_eq!(stats[key], want, "{key}");
+    }
+
+    // Trimming and primer orientation flags have no meaning here.
+    let err = run_expect_err(&[
+        "remove-primers",
+        fq,
+        "--anchor",
+        a1,
+        "--trim-fwd=false",
+        "--fout",
+        "/dev/null",
+    ]);
+    assert!(err.contains("cannot be used with"), "{err}");
+    let err = run_expect_err(&[
+        "remove-primers",
+        fq,
+        "--primer-fwd",
+        primer,
+        "--unanchored-out",
+        "x.fq",
+        "--fout",
+        "/dev/null",
+    ]);
+    assert!(err.contains("--anchor"), "{err}");
+}

@@ -29,6 +29,42 @@ data use `cutadapt`; see
     removes 0% or 100% of reads usually means the primer string, its
     orientation, or `--rc-primer-rev` is wrong.
 
+## Orient-only mode
+
+DADA2 is strand-specific, so reads in mixed orientation split each true
+sequence into two ASVs. Some public long-read data is deposited with the
+primers already removed and the reads unoriented, which leaves nothing for
+`--orient` to match. `--anchor` orients these reads by conserved internal
+sites instead, and trims nothing:
+
+```bash
+dada2-rs remove-primers reads.fastq.gz -f oriented.fastq.gz \
+  --anchor ATTAGAWACCCBDGTAGTCC \
+  --anchor AAACTYAAAKGAATTGRCGG \
+  --unanchored-out unanchored.fastq.gz
+```
+
+Each anchor, and any `--primer-fwd` / `--primer-rev` given with them, votes
+for the strand it matches. A site that matches neither strand casts no vote,
+so one matching site is enough. The read is kept as is, or
+reverse-complemented, by majority. A read whose votes tie is dropped. A read
+no site matches is dropped, or written unchanged to `--unanchored-out`. The trimming and
+orientation flags (`--trim-fwd`, `--trim-rev`, `--orient`) cannot be combined
+with `--anchor`; the quality filters below still apply.
+
+Use several anchors, chosen inside the amplicon: a site under a primer was
+trimmed off with it. On ~4.4 kb rrn operon reads, three 16S sites left 0.11%
+of reads unanchored and two left 0.30%. Both agreed with `vsearch --orient` on
+all but 3 of 3.94M reads. Most reads left unanchored were fragments that
+missed the 16S region, or reads too error-laden to pass `--max-ee`. Sites
+spread along the amplicon would catch more fragments (untested). See
+[Long amplicons](../findings/long-amplicons.md#orienting-reads-without-primers).
+
+The JSON stats gain `reads_unanchored`, `reads_tied`, and
+`reads_discordant`: reads kept although some anchor matched the other
+strand. A high discordant or tied count means an anchor is not specific to
+one strand of this amplicon.
+
 ## Input
 
 **`<INPUT>`** — input FASTQ, uncompressed or gzipped.
@@ -41,7 +77,7 @@ Only relevant when the quality-based filters below are used.
 
 ## Primers
 
-**`--primer-fwd`** (required) — forward primer in its 5′→3′ (catalog /
+**`--primer-fwd`** (required unless `--anchor` is given) — forward primer in its 5′→3′ (catalog /
 synthesis) direction. IUPAC ambiguity codes are accepted, e.g.
 `AGRGTTYGATYMTGGCTCAG`.
 
@@ -75,6 +111,11 @@ primer from the 5′ / 3′ end.
 **`--orient`** (default true) — detect and correct read orientation: reads that
 match primers only in the reverse complement are flipped before trimming.
 
+**`--anchor`** — a conserved site, in its sense-strand form (IUPAC accepted),
+to orient reads by without trimming; repeat for more sites. See
+[Orient-only mode](#orient-only-mode). `--max-mismatch` and `--allow-indels`
+apply to anchors.
+
 These four flags, and `--compress` below, are on by default as in R. The bare
 flag keeps them on; turn one off with `=false`, e.g. `--orient=false`. The `=`
 is required, so `--orient false` is an error.
@@ -102,6 +143,9 @@ compression. Values above 1 switch the output to bgzf.
 
 **`--compress`** (default true) — gzip-compress the output FASTQ;
 `--compress=false` writes plain FASTQ.
+
+**`--unanchored-out`** — with `--anchor`, write reads no site matched here,
+unchanged, instead of dropping them. Not written when there are none.
 
 **`--output` / `-o`** — write JSON stats here instead of stdout.
 

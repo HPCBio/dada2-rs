@@ -3,6 +3,9 @@
 //! Primers are matched using a sliding-window Hamming search with IUPAC
 //! ambiguity support.  Orientation detection (orient=TRUE) reverse-complements
 //! reads that match primers only in the RC direction before trimming.
+//!
+//! Orient-only mode (`anchors`) has no R counterpart: it orients reads whose
+//! primers were already removed by voting over internal conserved sites (#411).
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -334,15 +337,44 @@ pub fn iupac_reverse_complement(seq: &[u8]) -> Vec<u8> {
 
 /// Per-read outcome from `process_read`, distinguishing the discard reason.
 enum ReadOutcome {
-    /// Primers found and read passed all filters.
-    Passed(Vec<u8>, Vec<u8>, bool), // (seq, qual, reoriented)
+    /// Primers (or a majority of anchors) found and read passed all filters.
+    /// `discordant`: anchors hit both strands but one strand won the vote.
+    Passed {
+        seq: Vec<u8>,
+        qual: Vec<u8>,
+        reoriented: bool,
+        discordant: bool,
+    },
     /// Forward (or reverse) primer not found; read discarded.
     NoPrimer,
+    /// Orient-only mode: no anchor matched either strand.
+    Unanchored,
+    /// Orient-only mode: equal anchor votes for each strand; read discarded.
+    Tied,
     /// Primers found and trimmed, but read rejected by quality filter params.
     FilterFail,
 }
 
+/// An orientation anchor: a conserved internal site in its sense-strand form,
+/// with the reverse complement precomputed for matching the antisense strand.
+pub struct Anchor {
+    sense: Vec<u8>,
+    antisense: Vec<u8>,
+}
+
+impl Anchor {
+    pub fn new(site: &[u8]) -> Self {
+        Anchor {
+            sense: site.to_ascii_uppercase(),
+            antisense: iupac_reverse_complement(site),
+        }
+    }
+}
+
 pub struct RemovePrimersParams {
+    /// Orient-only mode when non-empty: reads are oriented by anchor vote and
+    /// not trimmed; the primer and trim fields are ignored.
+    pub anchors: Vec<Anchor>,
     pub primer_fwd: Vec<u8>,
     pub primer_rev: Option<Vec<u8>>,
     pub max_mismatch: usize,
@@ -359,6 +391,12 @@ pub struct PrimerStats {
     pub reads_out: u64,
     pub reads_reoriented: u64,
     pub reads_filter_fail: u64,
+    /// Orient-only mode: no anchor on either strand.
+    pub reads_unanchored: u64,
+    /// Orient-only mode: anchor votes tied between strands.
+    pub reads_tied: u64,
+    /// Orient-only mode: kept, but at least one anchor voted for the other strand.
+    pub reads_discordant: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +408,9 @@ pub struct PrimerStats {
 /// Returns a [`ReadOutcome`] distinguishing primer failures from filter
 /// failures, to allow separate accounting in the caller.
 fn process_read(seq: &[u8], qual: &[u8], params: &RemovePrimersParams) -> ReadOutcome {
+    if !params.anchors.is_empty() {
+        return process_read_anchored(seq, qual, params);
+    }
     let mm = params.max_mismatch;
     let find_fwd = |p: &[u8], r: &[u8]| {
         if params.allow_indels {
@@ -427,14 +468,69 @@ fn process_read(seq: &[u8], qual: &[u8], params: &RemovePrimersParams) -> ReadOu
         return ReadOutcome::NoPrimer;
     }
 
-    let trimmed_seq = &work_seq[trim_start..trim_end];
-    let trimmed_qual = &work_qual[trim_start..trim_end];
-    match &params.filter_params {
-        Some(fp) => match filter_read(trimmed_seq, trimmed_qual, fp) {
-            Some((out_seq, out_qual)) => ReadOutcome::Passed(out_seq, out_qual, reoriented),
-            None => ReadOutcome::FilterFail,
+    finish_read(
+        &work_seq[trim_start..trim_end],
+        &work_qual[trim_start..trim_end],
+        reoriented,
+        false,
+        params,
+    )
+}
+
+/// Orient-only mode: each anchor votes for the strand it matches; the majority
+/// strand wins and ties are dropped. An anchor matching both strands votes for
+/// both, so it can never decide a read on its own.
+fn process_read_anchored(seq: &[u8], qual: &[u8], params: &RemovePrimersParams) -> ReadOutcome {
+    let mm = params.max_mismatch;
+    // An anchor matches rc(read) iff its reverse complement matches the read,
+    // so the read is never copied just to vote.
+    let hit = |site: &[u8]| {
+        if params.allow_indels {
+            find_first_match_indels(site, seq, mm).is_some()
+        } else {
+            find_first_match(site, seq, mm).is_some()
+        }
+    };
+    let (mut sense, mut antisense) = (0usize, 0usize);
+    for a in &params.anchors {
+        sense += hit(&a.sense) as usize;
+        antisense += hit(&a.antisense) as usize;
+    }
+    if sense + antisense == 0 {
+        return ReadOutcome::Unanchored;
+    }
+    let discordant = sense > 0 && antisense > 0;
+    match sense.cmp(&antisense) {
+        std::cmp::Ordering::Equal => ReadOutcome::Tied,
+        std::cmp::Ordering::Greater => finish_read(seq, qual, false, discordant, params),
+        std::cmp::Ordering::Less => {
+            let rc_seq = reverse_complement(seq);
+            let rc_qual: Vec<u8> = qual.iter().copied().rev().collect();
+            finish_read(&rc_seq, &rc_qual, true, discordant, params)
+        }
+    }
+}
+
+/// Apply the optional quality filters to a trimmed, oriented read.
+fn finish_read(
+    seq: &[u8],
+    qual: &[u8],
+    reoriented: bool,
+    discordant: bool,
+    params: &RemovePrimersParams,
+) -> ReadOutcome {
+    let (seq, qual) = match &params.filter_params {
+        Some(fp) => match filter_read(seq, qual, fp) {
+            Some(pair) => pair,
+            None => return ReadOutcome::FilterFail,
         },
-        None => ReadOutcome::Passed(trimmed_seq.to_vec(), trimmed_qual.to_vec(), reoriented),
+        None => (seq.to_vec(), qual.to_vec()),
+    };
+    ReadOutcome::Passed {
+        seq,
+        qual,
+        reoriented,
+        discordant,
     }
 }
 
@@ -505,9 +601,11 @@ fn write_record(
 // Public entry point
 // ---------------------------------------------------------------------------
 
+/// `unanchored_out` (orient-only mode) receives unanchored reads unchanged.
 pub fn remove_primers(
     input: &Path,
     output: &Path,
+    unanchored_out: Option<&Path>,
     params: &RemovePrimersParams,
     compress: bool,
     threads: usize,
@@ -520,11 +618,17 @@ pub fn remove_primers(
 
     let mut reader = open_reader(input)?;
     let mut writer = open_writer(output, compress, threads)?;
+    let mut side_writer = unanchored_out
+        .map(|p| open_writer(p, compress, threads))
+        .transpose()?;
 
     let mut reads_in: u64 = 0;
     let mut reads_out: u64 = 0;
     let mut reads_reoriented: u64 = 0;
     let mut reads_filter_fail: u64 = 0;
+    let mut reads_unanchored: u64 = 0;
+    let mut reads_tied: u64 = 0;
+    let mut reads_discordant: u64 = 0;
     let mut record = fastq::Record::default();
 
     type ReadRecord = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
@@ -565,24 +669,46 @@ pub fn remove_primers(
         });
 
         // Write passing reads in original order (single-threaded I/O).
-        for ((name, desc, _, _), result) in batch.iter().zip(results.iter()) {
+        for ((name, desc, seq, qual), result) in batch.iter().zip(results.iter()) {
             match result {
-                ReadOutcome::Passed(seq_out, qual_out, reoriented) => {
+                ReadOutcome::Passed {
+                    seq: seq_out,
+                    qual: qual_out,
+                    reoriented,
+                    discordant,
+                } => {
                     write_record(&mut *writer, name, desc, seq_out, qual_out)?;
                     reads_out += 1;
-                    if *reoriented {
-                        reads_reoriented += 1;
-                    }
+                    reads_reoriented += *reoriented as u64;
+                    reads_discordant += *discordant as u64;
                 }
                 ReadOutcome::FilterFail => reads_filter_fail += 1,
                 ReadOutcome::NoPrimer => {}
+                ReadOutcome::Unanchored => {
+                    reads_unanchored += 1;
+                    if let Some(w) = side_writer.as_mut() {
+                        write_record(&mut **w, name, desc, seq, qual)?;
+                    }
+                }
+                ReadOutcome::Tied => reads_tied += 1,
             }
         }
     }
 
     writer.flush()?;
+    if let Some(mut w) = side_writer {
+        w.flush()?;
+        drop(w);
+        if reads_unanchored == 0
+            && let Some(p) = unanchored_out
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 
-    let reads_primer_fail = reads_in - reads_out - reads_filter_fail;
+    let anchored = !params.anchors.is_empty();
+    let reads_primer_fail =
+        reads_in - reads_out - reads_filter_fail - reads_unanchored - reads_tied;
     if reads_out == 0 {
         drop(writer);
         let _ = std::fs::remove_file(output);
@@ -601,6 +727,13 @@ pub fn remove_primers(
                     reads_primer_fail,
                     reads_filter_fail,
                 );
+            } else if anchored {
+                eprintln!(
+                    "[remove-primers] {} — no read could be oriented ({} unanchored, {} tied), output not written",
+                    input.display(),
+                    reads_unanchored,
+                    reads_tied,
+                );
             } else {
                 eprintln!(
                     "[remove-primers] {} — no reads passed primer detection, output not written",
@@ -608,6 +741,19 @@ pub fn remove_primers(
                 );
             }
         }
+    } else if verbose && anchored {
+        eprintln!(
+            "[remove-primers] {} → {} reads in, {} out ({:.1}%), {} reoriented, {} unanchored, {} tied, {} discordant, {} filtered",
+            input.display(),
+            reads_in,
+            reads_out,
+            reads_out as f64 * 100.0 / reads_in as f64,
+            reads_reoriented,
+            reads_unanchored,
+            reads_tied,
+            reads_discordant,
+            reads_filter_fail,
+        );
     } else if verbose {
         let pct = reads_out as f64 * 100.0 / reads_in as f64;
         if reads_filter_fail > 0 {
@@ -637,6 +783,9 @@ pub fn remove_primers(
         reads_out,
         reads_reoriented,
         reads_filter_fail,
+        reads_unanchored,
+        reads_tied,
+        reads_discordant,
     })
 }
 
@@ -729,6 +878,7 @@ mod tests {
         let seq = b"AAACCCTTT";
         let qual = b"IIIIIIIII";
         let params = RemovePrimersParams {
+            anchors: vec![],
             primer_fwd: b"AAA".to_vec(),
             primer_rev: Some(b"TTT".to_vec()),
             max_mismatch: 0,
@@ -739,7 +889,13 @@ mod tests {
             filter_params: None,
         };
         let result = process_read(seq, qual, &params);
-        if let ReadOutcome::Passed(ref seq, ref qual, reoriented) = result {
+        if let ReadOutcome::Passed {
+            ref seq,
+            ref qual,
+            reoriented,
+            ..
+        } = result
+        {
             assert_eq!(seq.as_slice(), b"CCC");
             assert_eq!(qual.as_slice(), b"III");
             assert!(!reoriented);
@@ -755,6 +911,7 @@ mod tests {
         let seq = b"GGGTTT";
         let qual = b"ABCDEF";
         let params = RemovePrimersParams {
+            anchors: vec![],
             primer_fwd: b"AAA".to_vec(),
             primer_rev: None,
             max_mismatch: 0,
@@ -766,7 +923,12 @@ mod tests {
         };
         let result = process_read(seq, qual, &params);
         // RC of GGGTTT = AAACCC; after trimming fwd primer (AAA), seq = CCC
-        if let ReadOutcome::Passed(ref seq, _, reoriented) = result {
+        if let ReadOutcome::Passed {
+            ref seq,
+            reoriented,
+            ..
+        } = result
+        {
             assert_eq!(seq.as_slice(), b"CCC");
             assert!(reoriented);
         } else {
@@ -779,6 +941,7 @@ mod tests {
         let seq = b"TTTGGGCCC";
         let qual = b"IIIIIIIII";
         let params = RemovePrimersParams {
+            anchors: vec![],
             primer_fwd: b"AAA".to_vec(),
             primer_rev: None,
             max_mismatch: 0,
@@ -885,6 +1048,7 @@ mod tests {
         let seq = b"AGTCCCNNN";
         let qual = b"IIIIIIIII";
         let params = RemovePrimersParams {
+            anchors: vec![],
             primer_fwd: b"ACGT".to_vec(),
             primer_rev: None,
             max_mismatch: 1,
@@ -895,7 +1059,11 @@ mod tests {
             filter_params: None,
         };
         let result = process_read(seq, qual, &params);
-        if let ReadOutcome::Passed(ref trimmed_seq, _, _) = result {
+        if let ReadOutcome::Passed {
+            seq: ref trimmed_seq,
+            ..
+        } = result
+        {
             assert!(
                 !trimmed_seq.starts_with(b"AGT"),
                 "primer region should be trimmed"
@@ -903,5 +1071,92 @@ mod tests {
         } else {
             panic!("read should pass with 1-deletion indel tolerance");
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Orient-only (anchor) mode tests
+    // -------------------------------------------------------------------------
+
+    fn anchor_params(sites: &[&[u8]]) -> RemovePrimersParams {
+        RemovePrimersParams {
+            anchors: sites.iter().map(|s| Anchor::new(s)).collect(),
+            primer_fwd: vec![],
+            primer_rev: None,
+            max_mismatch: 0,
+            allow_indels: false,
+            trim_fwd: true,
+            trim_rev: true,
+            orient: true,
+            filter_params: None,
+        }
+    }
+
+    // Sense read carrying anchors AAAAC (pos 2) and GGGTC (pos 11).
+    const SENSE: &[u8] = b"TTAAAACTTTTGGGTCTT";
+
+    fn passed(o: ReadOutcome) -> (Vec<u8>, Vec<u8>, bool, bool) {
+        match o {
+            ReadOutcome::Passed {
+                seq,
+                qual,
+                reoriented,
+                discordant,
+            } => (seq, qual, reoriented, discordant),
+            _ => panic!("expected Passed"),
+        }
+    }
+
+    #[test]
+    fn anchor_sense_read_kept_untrimmed() {
+        let p = anchor_params(&[b"AAAAC", b"GGGTC"]);
+        let qual = vec![b'I'; SENSE.len()];
+        let (seq, _, reoriented, discordant) = passed(process_read(SENSE, &qual, &p));
+        assert_eq!(seq, SENSE);
+        assert!(!reoriented && !discordant);
+    }
+
+    #[test]
+    fn anchor_antisense_read_flipped() {
+        let p = anchor_params(&[b"AAAAC", b"GGGTC"]);
+        let read = reverse_complement(SENSE);
+        let qual: Vec<u8> = (0..read.len() as u8).map(|i| b'!' + i).collect();
+        let (seq, q, reoriented, _) = passed(process_read(&read, &qual, &p));
+        assert_eq!(seq, SENSE);
+        assert!(reoriented);
+        assert_eq!(q, qual.iter().rev().copied().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn anchor_one_site_missing_still_orients() {
+        // Second anchor absent from the read: the first alone decides.
+        let p = anchor_params(&[b"AAAAC", b"CCCCG"]);
+        let read = reverse_complement(SENSE);
+        let qual = vec![b'I'; read.len()];
+        let (seq, _, reoriented, discordant) = passed(process_read(&read, &qual, &p));
+        assert_eq!(seq, SENSE);
+        assert!(reoriented && !discordant);
+    }
+
+    #[test]
+    fn anchor_unanchored_and_tied() {
+        let p = anchor_params(&[b"CCCCG"]);
+        let qual = vec![b'I'; SENSE.len()];
+        assert!(matches!(
+            process_read(SENSE, &qual, &p),
+            ReadOutcome::Unanchored
+        ));
+        // AAAAC votes sense; rc(GACCC) = GGGTC votes antisense: 1-1 tie.
+        let p = anchor_params(&[b"AAAAC", b"GACCC"]);
+        assert!(matches!(process_read(SENSE, &qual, &p), ReadOutcome::Tied));
+    }
+
+    #[test]
+    fn anchor_majority_wins_and_is_discordant() {
+        // Two sense votes, one antisense vote.
+        let p = anchor_params(&[b"AAAAC", b"GGGTC", b"GACCC"]);
+        let qual = vec![b'I'; SENSE.len()];
+        let (seq, _, reoriented, discordant) = passed(process_read(SENSE, &qual, &p));
+        assert_eq!(seq, SENSE);
+        assert!(!reoriented && discordant);
     }
 }
