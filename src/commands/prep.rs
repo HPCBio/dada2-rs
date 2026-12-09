@@ -4,12 +4,12 @@ use std::io;
 
 use dada2_rs::{cli, filter_trim, misc, remove_primers};
 
-use dada2_rs::primer_match::iupac_reverse_complement;
+use dada2_rs::primer_match::{Site, iupac_reverse_complement};
 use filter_trim::{
     FilterParams, PairedFiles, WriteOptions, filter_paired, filter_single, read_fasta_first_seq,
 };
 use misc::Tagged;
-use remove_primers::{Anchor, RemovePrimersParams, remove_primers};
+use remove_primers::{RemovePrimersParams, remove_primers};
 use serde::Serialize;
 
 use super::common::fastq_stem;
@@ -110,13 +110,13 @@ pub(crate) fn run_remove_primers(args: cli::RemovePrimersArgs) -> io::Result<()>
     let anchored = !anchor.is_empty();
     // In orient-only mode nothing is trimmed, so primers are sites like any
     // other: both vote in their sense-strand form (#411).
-    let anchors: Vec<Anchor> = if anchored {
+    let anchors: Vec<Site> = if anchored {
         anchor
             .iter()
             .map(|a| a.as_bytes())
             .chain((!primer_fwd.is_empty()).then_some(primer_fwd.as_slice()))
             .chain(primer_rev_bytes.as_deref())
-            .map(Anchor::new)
+            .map(|s| Site::new(String::from_utf8_lossy(s), s))
             .collect()
     } else {
         Vec::new()

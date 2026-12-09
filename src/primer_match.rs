@@ -83,6 +83,16 @@ pub(crate) fn find_first_match(
     read: &[u8],
     max_mismatch: usize,
 ) -> Option<(usize, usize)> {
+    first_match_mm(primer, read, max_mismatch).map(|(s, e, _)| (s, e))
+}
+
+/// [`find_first_match`], also returning the match's mismatch count
+/// (overhanging bases included).
+fn first_match_mm(
+    primer: &[u8],
+    read: &[u8],
+    max_mismatch: usize,
+) -> Option<(usize, usize, usize)> {
     let plen = primer.len();
     let rlen = read.len();
     if plen == 0 || rlen == 0 {
@@ -110,8 +120,9 @@ pub(crate) fn find_first_match(
             &primer[oob_left..plen - oob_right],
             &read[read_start..read_end],
         );
-        if oob_left + inner_mm + oob_right <= max_mismatch {
-            return Some((read_start, read_end));
+        let mm = oob_left + inner_mm + oob_right;
+        if mm <= max_mismatch {
+            return Some((read_start, read_end, mm));
         }
     }
     None
@@ -239,6 +250,15 @@ pub(crate) fn find_first_match_indels(
     read: &[u8],
     max_mismatch: usize,
 ) -> Option<(usize, usize)> {
+    first_match_indels_mm(primer, read, max_mismatch).map(|(s, e, _)| (s, e))
+}
+
+/// [`find_first_match_indels`], also returning the match's edit distance.
+fn first_match_indels_mm(
+    primer: &[u8],
+    read: &[u8],
+    max_mismatch: usize,
+) -> Option<(usize, usize, usize)> {
     if primer.is_empty() || read.is_empty() {
         return None;
     }
@@ -247,8 +267,98 @@ pub(crate) fn find_first_match_indels(
     let n = read.len();
     (1..=n)
         .filter(|&j| dp[m][j] <= max_mismatch)
-        .map(|j| (backtrack_start(&dp, primer, read, j), j))
-        .min_by_key(|&(start, end)| (start, end))
+        .map(|j| (backtrack_start(&dp, primer, read, j), j, dp[m][j]))
+        .min_by_key(|&(start, end, _)| (start, end))
+}
+
+// ---------------------------------------------------------------------------
+// Both-strands site scan
+// ---------------------------------------------------------------------------
+
+/// A named site to look for on both strands of a read: a primer in its
+/// catalog 5'->3' form, or an internal anchor in its sense-strand form.
+pub struct Site {
+    pub name: String,
+    sense: Vec<u8>,
+    antisense: Vec<u8>,
+}
+
+impl Site {
+    pub fn new(name: impl Into<String>, seq: &[u8]) -> Self {
+        Site {
+            name: name.into(),
+            sense: seq.to_ascii_uppercase(),
+            antisense: iupac_reverse_complement(seq),
+        }
+    }
+
+    /// The site as given, upper-cased.
+    pub fn sequence(&self) -> &[u8] {
+        &self.sense
+    }
+}
+
+/// Which strand of the read a site was found on, relative to the site as given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strand {
+    /// The site as given occurs in the read.
+    Sense,
+    /// Its reverse complement occurs in the read.
+    Antisense,
+}
+
+/// One site found in one read: the first (leftmost) match on that strand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// Index into the scanned `sites`.
+    pub site: usize,
+    pub strand: Strand,
+    /// Bases between the match and the read end the site reads from: the 5'
+    /// end for a sense hit, the 3' end for an antisense one. A primer at the
+    /// start of its read, or the reverse complement of a reverse primer at
+    /// the end of a full-length read, has offset 0.
+    pub offset: usize,
+    /// Mismatches (or edits, with indels) in the match.
+    pub mismatches: usize,
+}
+
+/// Find every site on both strands of `read`; at most one hit per site and
+/// strand. Matching an antisense site against the read is the same as
+/// matching the site against the read's reverse complement, so the read is
+/// never copied.
+pub fn scan_sites(
+    read: &[u8],
+    sites: &[Site],
+    max_mismatch: usize,
+    allow_indels: bool,
+) -> Vec<Hit> {
+    let find = |p: &[u8]| {
+        if allow_indels {
+            first_match_indels_mm(p, read, max_mismatch)
+        } else {
+            first_match_mm(p, read, max_mismatch)
+        }
+    };
+    let mut hits = Vec::new();
+    for (i, site) in sites.iter().enumerate() {
+        if let Some((start, _, mm)) = find(&site.sense) {
+            hits.push(Hit {
+                site: i,
+                strand: Strand::Sense,
+                offset: start,
+                mismatches: mm,
+            });
+        }
+        if let Some((_, end, mm)) = find(&site.antisense) {
+            hits.push(Hit {
+                site: i,
+                strand: Strand::Antisense,
+                offset: read.len() - end,
+                mismatches: mm,
+            });
+        }
+    }
+    hits
 }
 
 /// Indel-tolerant version of [`find_last_match`].
@@ -471,5 +581,62 @@ mod tests {
         let last = find_last_match_indels(primer, read, 0).unwrap();
         assert!(first.0 <= last.0);
         assert_eq!(last, (7, 10));
+    }
+
+    // -------------------------------------------------------------------------
+    // scan_sites tests
+    // -------------------------------------------------------------------------
+
+    fn hit(site: usize, strand: Strand, offset: usize, mismatches: usize) -> Hit {
+        Hit {
+            site,
+            strand,
+            offset,
+            mismatches,
+        }
+    }
+
+    #[test]
+    fn scan_full_length_read_offsets() {
+        // fwd primer AACCG at the 5' end after a 2 bp spacer; rc of the reverse
+        // primer TTGCA (rc TGCAA) ending 1 base before the 3' end.
+        let sites = [Site::new("F", b"AACCG"), Site::new("R", b"TTGCA")];
+        let read = b"GTAACCGATATATGCAAC";
+        assert_eq!(
+            scan_sites(read, &sites, 0, false),
+            vec![hit(0, Strand::Sense, 2, 0), hit(1, Strand::Antisense, 1, 0)]
+        );
+        // The reverse-complemented read swaps strands and keeps the offsets.
+        let rc = reverse_complement(read);
+        assert_eq!(
+            scan_sites(&rc, &sites, 0, false),
+            vec![hit(0, Strand::Antisense, 2, 0), hit(1, Strand::Sense, 1, 0)]
+        );
+    }
+
+    #[test]
+    fn scan_reports_mismatches_and_iupac() {
+        let sites = [Site::new("F", b"AAYCG")];
+        // AATCG matches AAYCG exactly; AAGCG would be one mismatch.
+        assert_eq!(
+            scan_sites(b"TTAATCGTT", &sites, 1, false),
+            vec![hit(0, Strand::Sense, 2, 0)]
+        );
+        assert_eq!(
+            scan_sites(b"TTAAGCGTT", &sites, 1, false),
+            vec![hit(0, Strand::Sense, 2, 1)]
+        );
+        assert!(scan_sites(b"TTAAGCGTT", &sites, 0, false).is_empty());
+    }
+
+    #[test]
+    fn scan_indels_report_edit_distance() {
+        // ACGGATCCA with one G deleted in the read.
+        let sites = [Site::new("F", b"ACGGATCCA")];
+        let read = b"TTTTACGATCCATTTT";
+        assert!(scan_sites(read, &sites, 0, true).is_empty());
+        let h = scan_sites(read, &sites, 1, true);
+        assert_eq!(h.len(), 1);
+        assert_eq!((h[0].strand, h[0].mismatches), (Strand::Sense, 1));
     }
 }

@@ -21,8 +21,8 @@ use rayon::prelude::*;
 use crate::filter_trim::{FilterParams, filter_read};
 use crate::misc::WithPath;
 use crate::primer_match::{
-    find_first_match, find_first_match_indels, find_last_match, find_last_match_indels,
-    iupac_reverse_complement, reverse_complement,
+    Site, Strand, find_first_match, find_first_match_indels, find_last_match,
+    find_last_match_indels, reverse_complement, scan_sites,
 };
 
 const CHUNK_SIZE: usize = 4096;
@@ -51,26 +51,10 @@ enum ReadOutcome {
     FilterFail,
 }
 
-/// An orientation anchor: a conserved internal site in its sense-strand form,
-/// with the reverse complement precomputed for matching the antisense strand.
-pub struct Anchor {
-    sense: Vec<u8>,
-    antisense: Vec<u8>,
-}
-
-impl Anchor {
-    pub fn new(site: &[u8]) -> Self {
-        Anchor {
-            sense: site.to_ascii_uppercase(),
-            antisense: iupac_reverse_complement(site),
-        }
-    }
-}
-
 pub struct RemovePrimersParams {
     /// Orient-only mode when non-empty: reads are oriented by anchor vote and
     /// not trimmed; the primer and trim fields are ignored.
-    pub anchors: Vec<Anchor>,
+    pub anchors: Vec<Site>,
     pub primer_fwd: Vec<u8>,
     pub primer_rev: Option<Vec<u8>>,
     pub max_mismatch: usize,
@@ -177,21 +161,14 @@ fn process_read(seq: &[u8], qual: &[u8], params: &RemovePrimersParams) -> ReadOu
 /// strand wins and ties are dropped. An anchor matching both strands votes for
 /// both, so it can never decide a read on its own.
 fn process_read_anchored(seq: &[u8], qual: &[u8], params: &RemovePrimersParams) -> ReadOutcome {
-    let mm = params.max_mismatch;
-    // An anchor matches rc(read) iff its reverse complement matches the read,
-    // so the read is never copied just to vote.
-    let hit = |site: &[u8]| {
-        if params.allow_indels {
-            find_first_match_indels(site, seq, mm).is_some()
-        } else {
-            find_first_match(site, seq, mm).is_some()
-        }
-    };
-    let (mut sense, mut antisense) = (0usize, 0usize);
-    for a in &params.anchors {
-        sense += hit(&a.sense) as usize;
-        antisense += hit(&a.antisense) as usize;
-    }
+    let hits = scan_sites(
+        seq,
+        &params.anchors,
+        params.max_mismatch,
+        params.allow_indels,
+    );
+    let sense = hits.iter().filter(|h| h.strand == Strand::Sense).count();
+    let antisense = hits.len() - sense;
     if sense + antisense == 0 {
         return ReadOutcome::Unanchored;
     }
@@ -624,7 +601,7 @@ mod tests {
 
     fn anchor_params(sites: &[&[u8]]) -> RemovePrimersParams {
         RemovePrimersParams {
-            anchors: sites.iter().map(|s| Anchor::new(s)).collect(),
+            anchors: sites.iter().map(|s| Site::new("", s)).collect(),
             primer_fwd: vec![],
             primer_rev: None,
             max_mismatch: 0,
