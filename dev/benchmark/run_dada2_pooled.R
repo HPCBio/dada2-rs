@@ -25,7 +25,7 @@
 #   Rscript run_dada2_pooled.R platform=illumina input=/path/raw outdir=/path/out \
 #       threads=1 nbases=1e8 fwd_pattern='_R1' rev_pattern='_R2' \
 #       trunc_len=240,160 max_ee=2,2 trunc_q=2 max_n=0 [prefiltered=true]
-#       [binned_quals=2,11,25,37]
+#       [errfun=loess|noqual|binned-qual|pacbio] [binned_quals=2,11,25,37]
 #
 #   Rscript run_dada2_pooled.R platform=pacbio input=/path/raw outdir=/path/out \
 #       threads=1 nbases=1e8 min_len=1000 max_len=1600 max_ee=2 trunc_q=0 \
@@ -73,11 +73,22 @@ dada_input <- function(filts) {
 
 # prefiltered=true: the inputs are already filtered (Illumina); no filter step.
 prefiltered <- identical(tolower(getv("prefiltered", "false")), "true")
-# binned_quals=a,b,c: makeBinnedQualErrfun on those anchors instead of loessErrfun.
+# errfun=loess|noqual|binned-qual|pacbio (+ binned_quals=a,b,c): the R function
+# behind each dada2-rs --errfun value. Default is the platform's usual one.
+errfun_name  <- getv("errfun", if (identical(platform, "pacbio")) "pacbio" else
+                        if (!is.null(kv[["binned_quals"]])) "binned-qual" else "loess")
 binned_quals <- getnv("binned_quals", NULL)
-errfun <- if (is.null(binned_quals)) loessErrfun else makeBinnedQualErrfun(binned_quals)
-if (!is.null(binned_quals))
-  cat(sprintf("errfun: binned-qual, anchors %s\n", paste(binned_quals, collapse = ",")))
+errfun <- switch(errfun_name,
+  loess  = loessErrfun,
+  noqual = noqualErrfun,
+  pacbio = PacBioErrfun,
+  "binned-qual" = {
+    if (is.null(binned_quals)) stop("errfun=binned-qual needs binned_quals=a,b,c")
+    makeBinnedQualErrfun(binned_quals)
+  },
+  stop("errfun must be loess, noqual, binned-qual or pacbio, got ", errfun_name))
+cat(sprintf("errfun: %s%s\n", errfun_name,
+            if (is.null(binned_quals)) "" else paste0(", anchors ", paste(binned_quals, collapse = ","))))
 
 filt_dir <- file.path(outdir, "filtered_R")
 dir.create(filt_dir, showWarnings = FALSE, recursive = TRUE)
@@ -178,13 +189,13 @@ if (platform == "illumina") {
                                 multithread = multithread))
 
   err <- timed("learn", learnErrors(filts, nbases = nbases,
-                                    errorEstimationFunction = PacBioErrfun,
+                                    errorEstimationFunction = errfun,
                                     BAND_SIZE = band, HOMOPOLYMER_GAP_PENALTY = homo,
                                     multithread = multithread))
 
   # As for Illumina: the pseudo re-fit uses learnErrors' errfun.
   dd <- timed("dada", dada(dada_input(filts), err = err, pool = pool_flag, BAND_SIZE = band,
-                           HOMOPOLYMER_GAP_PENALTY = homo, errorEstimationFunction = PacBioErrfun,
+                           HOMOPOLYMER_GAP_PENALTY = homo, errorEstimationFunction = errfun,
                            PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                            multithread = multithread))
 

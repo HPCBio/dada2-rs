@@ -81,7 +81,7 @@ batch, `cpu_s` = sum across children, `peak_rss` = max of any single child.
 | `--r-mode {split,single,both}` | how to run R (see §1.5) |
 | `--no-run-rust` | skip the dada2-rs pipeline |
 | `--nbases N` | bases to subsample for error learning |
-| `--errfun-arm ARM` | error model to run, replacing the per-platform default (§2.3). R mirrors only `binned-qual:<anchors>` (Illumina, `makeBinnedQualErrfun`); every other arm leaves R on its default |
+| `--errfun-arm ARM` | error model to run, replacing the per-platform default (§2.3). R runs the matching function for `loess`, `loess:interpolate`, `noqual`, `pacbio` and `binned-qual:<anchors>`; other arms leave R on its platform default |
 | `--prefiltered` | Illumina: the inputs are already filtered, so neither stack runs a filter step. With `--run-r`, needs `--r-mode single` |
 | `--thread-sweep N,N,...` | thread-scaling study (§2.1) |
 | `--sample-jobs-sweep N,N,...` | samples-in-flight study (§2.2) |
@@ -226,6 +226,7 @@ so there are three kinds:
 | `external:<command>` | learn | `--errfun external --errfun-cmd <command>` (see [Using an external error model](walkthroughs/external-error-models.md)) |
 | `model:<json>` | model | a **pre-fitted** model, used as-is; nothing is learned. Illumina needs two, `model:<fwd>:<rev>` |
 | `r-model` | r-model | R DADA2's `learnErrors()` fits it, on our shared filtered reads |
+| `r-model:<errfun>` | r-model | as `r-model`, with that error function: `loess`, `noqual`, `pacbio` or `binned-qual:<anchors>` |
 
 The same syntax selects a single model with `--errfun-arm`, which replaces the
 hardcoded per-platform default (`loess` on Illumina, `pacbio` on PacBio).
