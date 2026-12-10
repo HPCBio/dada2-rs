@@ -156,8 +156,9 @@ per 1,000 queries in the runs above.
 
 `--verbose` reports which model was built and its size. A model above 8 GB gets
 a warning before it is allocated, and one that cannot be allocated stops with an
-error naming the number of strings. Ending headers at genus, with species from
-[`assign-species`](assign-species.md), shrinks either model.
+error naming the number of strings. Ending headers at genus shrinks either
+model, at the cost of species calls; for short-read 16S,
+[`assign-species`](assign-species.md) can add species by exact match instead.
 
 Unlike R, which scores the wrong genus past 65,535 strings
 ([dada2#2222](https://github.com/benjjneb/dada2/issues/2222)), dada2-rs indexes

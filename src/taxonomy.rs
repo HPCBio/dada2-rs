@@ -472,8 +472,7 @@ fn try_zeroed<T: Copy + Default>(n: usize) -> Option<Vec<T>> {
 fn model_alloc_error(ngenus: usize, bytes: usize) -> String {
     format!(
         "Could not allocate the k-mer model: {ngenus} distinct taxonomy strings need \
-         {:.1} GB. End the reference headers at genus and \
-         assign species with assign-species, or use a smaller reference.",
+         {:.1} GB. End the reference headers at genus, or use a smaller reference.",
         bytes as f64 / 1e9
     )
 }
@@ -487,7 +486,7 @@ fn warn_if_large(ngenus: usize, bytes: usize) {
     if bytes > LARGE_MODEL_BYTES {
         eprintln!(
             "dada2-rs: warning: {ngenus} distinct taxonomy strings need a {:.1} GB k-mer \
-             model; ending headers at genus (species from assign-species) shrinks it.",
+             model; ending the reference headers at genus shrinks it.",
             bytes as f64 / 1e9
         );
     }
