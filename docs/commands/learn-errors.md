@@ -132,7 +132,9 @@ with `--errfun noqual`.
 
 **`--binned-quals`** — comma-separated anchor quality values for piecewise-linear
 interpolation: the run's actual bins, e.g. `2,11,25,37` for NovaSeq. Only used
-with `--errfun binned-qual`.
+with `--errfun binned-qual`. The fitted curve kinks at each anchor and is flat beyond the outer
+ones; the [Illumina binned walkthrough](../walkthroughs/walkthrough-illumina-binned.md#4-learn-the-error-model)
+shows what that looks like.
 
 !!! tip "Observed bins can be narrower than the instrument's documented ones"
     `summary --report` tells you which quality values are *present in your data*,

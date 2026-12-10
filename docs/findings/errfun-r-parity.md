@@ -104,6 +104,10 @@ was measured on NovaSeq 16S only. The run is in
 
 ## How to check
 
+- **In CI:** `tests/errfun_r.rs` checks both functions bit for bit against R
+  output stored in `tests/fixtures/errfun_r/`. Putting back either pre-#434
+  form fails it: the old diagonal changes 56–78 cells, the old interpolation
+  100.
 - **Error function alone:** `dev/compare_loess.R` runs R's function on a
   `learn-errors` JSON's `trans` and exits non-zero when any cell differs by
   more than `--tol`. Changing only the pseudocount recorded in the JSON, from 1
