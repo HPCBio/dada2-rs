@@ -10,9 +10,16 @@ minor versions may carry breaking changes).
 
 ### Added
 
-- `assign-taxonomy` reports its k-mer table size under `--verbose`, warns
+- `assign-taxonomy` builds a sparse k-mer model when the dense table would
+  exceed 2 GB (#427), storing only the words each taxonomy string contains.
+  On 1,000 queries at 48 threads: SBDI GTDB rs232-2 21.2 → 1.9 GB and
+  45.8 → 33.6 s; MIDORI2 CO1 sp 226.7 → 12.1 GB and 308 → 239 s. SILVA
+  toGenus keeps the dense table and R-identical sums. Near-tied scores can
+  round differently: 1 of 4,448 assignments differed in testing. See
+  [`assign-taxonomy` → Large references](docs/commands/assign-taxonomy.md#large-references).
+- `assign-taxonomy` reports its k-mer model and size under `--verbose`, warns
   above 8 GB, and stops with an error naming the number of distinct taxonomy
-  strings when the table cannot be allocated, instead of aborting (#424).
+  strings when the model cannot be allocated, instead of aborting (#424).
 - `primer-summary` (Quality control; #230): reports which primers, from
   `--primer`/`--pair` flags or a `--panel` file, are found in single-end or
   paired reads, how far from the read end (heterogeneity spacers), with how
