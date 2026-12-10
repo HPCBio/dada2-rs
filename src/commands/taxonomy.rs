@@ -65,51 +65,45 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
         ));
     }
 
-    // Parse each header into semicolon-delimited fields, finding max depth.
-    let tax_fields: Vec<Vec<String>> = raw_refs
+    // Each header's non-empty fields, padded with _DADA2_UNSPECIFIED to the
+    // deepest header, joined: the string a reference is grouped by. Built
+    // straight from the header, and dropped once every reference has its
+    // index; on MIDORI2 CO1 the per-reference copies were 2.4 GB at the peak.
+    let max_depth = raw_refs
+        .iter()
+        .map(|(hdr, _)| hdr.split(';').filter(|s| !s.is_empty()).count())
+        .max()
+        .unwrap_or(0);
+    let full_strings: Vec<String> = raw_refs
         .iter()
         .map(|(hdr, _)| {
-            hdr.split(';')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>()
+            let mut f: Vec<&str> = hdr.split(';').filter(|s| !s.is_empty()).collect();
+            f.resize(max_depth, DADA2_UNSPEC);
+            f.join(";")
         })
         .collect();
-    let max_depth = tax_fields.iter().map(|f| f.len()).max().unwrap_or(0);
-
-    // Pad shorter strings with _DADA2_UNSPECIFIED.
-    let tax_padded: Vec<Vec<String>> = tax_fields
+    let mut genus_uniq: Vec<String> = full_strings
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<&str>>()
         .into_iter()
-        .map(|mut f| {
-            while f.len() < max_depth {
-                f.push(DADA2_UNSPEC.to_string());
-            }
-            f
-        })
+        .map(str::to_string)
         .collect();
-
-    // Build unique taxonomy strings and ref→genus mapping.
-    let full_strings: Vec<String> = tax_padded.iter().map(|f| f.join(";")).collect();
-    let mut genus_uniq: Vec<String> = {
-        let mut seen = std::collections::HashSet::new();
-        let mut v = Vec::new();
-        for s in &full_strings {
-            if seen.insert(s.clone()) {
-                v.push(s.clone());
-            }
-        }
-        v
-    };
     genus_uniq.sort_unstable(); // stable ordering for reproducibility
-    let genus_to_idx: std::collections::HashMap<&str, usize> = genus_uniq
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.as_str(), i))
-        .collect();
-    let ref_to_genus: Vec<usize> = full_strings
-        .iter()
-        .map(|s| genus_to_idx[s.as_str()])
-        .collect();
+    let ref_to_genus: Vec<usize> = {
+        let genus_to_idx: std::collections::HashMap<&str, usize> = genus_uniq
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), i))
+            .collect();
+        full_strings
+            .iter()
+            .map(|s| genus_to_idx[s.as_str()])
+            .collect()
+    };
+    drop(full_strings);
+    // Only the sequences are needed from here on.
+    let ref_seqs_owned: Vec<Vec<u8>> = raw_refs.into_iter().map(|(_, s)| s).collect();
 
     // Split each unique genus string into level fields.
     let genus_fields: Vec<Vec<String>> = genus_uniq
@@ -145,7 +139,7 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
         }
     }
 
-    let ref_seqs: Vec<&[u8]> = raw_refs.iter().map(|(_, s)| s.as_slice()).collect();
+    let ref_seqs: Vec<&[u8]> = ref_seqs_owned.iter().map(|s| s.as_slice()).collect();
 
     if verbose {
         eprintln!(
