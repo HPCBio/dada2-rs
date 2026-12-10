@@ -49,7 +49,10 @@ Two to eight distinct values counts as binned; change the limit with
     of the observed values, so the same `--binned-quals` works for every run.
     A run with only a few Q2 calls then gets its Q2 rates from those few
     observations; `scripts/plot_errors.R` shows how much data sits at each
-    quality. See also the
+    quality. On 30 NovaSeq 16S samples, Q2 calls in 1% of reads changed 189
+    of 216,000 chimera-free sample × ASV cells, none holding more than 8
+    reads ([measurement](../findings/errfun-r-parity.md#a-few-q2-calls-barely-move-a-novaseq-run)).
+    `--trunc-q 2` removes Q2 calls entirely. See also the
     [`--binned-quals` tip](../commands/learn-errors.md#fitting-function).
 
 ## 2. Check for primers before trimming

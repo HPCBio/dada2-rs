@@ -68,6 +68,40 @@ The diagonal change also reaches the default `loess` errfun. There it moves
 diagonals by at most 1.1e-16, and the 20-sample MiSeq SOP tables, pooled and
 per-sample, are unchanged.
 
+## A few Q2 calls barely move a NovaSeq run
+
+A run whose data contain a bin the others lack needs that anchor in
+`--binned-quals`, so its model gains a segment fitted from very few
+observations. On NovaSeq, Q2 is that bin. A standard prep removes it:
+`--trunc-q 2`, like R's `truncQ = 2`, truncates at the first call at or below
+Q2, and `--trunc-len` then drops the shortened read. Q2 reaches `learn-errors`
+only in preps that skip that filter, such as cutadapt alone.
+
+To measure the effect, one quality call was set to Q2 in a random fraction of
+the filtered reads of the 30-sample NovaSeq 16S run, with the bases unchanged.
+Each arm was rerun pooled with `--binned-quals 2,11,25,37` and compared with
+the unmodified reads at `11,25,37`. The baseline chimera-free table has 26,796
+ASVs, 215,966 nonzero sample × ASV cells and 1.30 M reads.
+
+| reads with a Q2 call | rates at Q11–37 | chimera-free cells changed | largest changed cell | reads moved |
+|---|---|---|---|---|
+| none, anchors `2,11,25,37` | identical | 0 | — | 0 |
+| 0.01% (318) | ≤ 0.03% | 0 | — | 0 |
+| 0.1% (3,157), seed 1 | ≤ 0.03% | 16 | 7 reads | 0.003% |
+| 0.1% (3,214), seed 2 | ≤ 0.05% | 55 | 11 reads | 0.009% |
+| 1% (31,681) | ≤ 0.08% | 189 | 8 reads | 0.026% |
+
+Every changed cell is small: no cell above 11 reads appeared or disappeared,
+and none changed by more than 2 reads. The two 0.1% seeds differ from each
+other by 71 cells, more than either differs from the baseline, so at that rate
+which reads carry the calls matters more than how many there are. The forward
+model hits the 10-round limit in every arm, as in the baseline.
+
+The practical reading: when combining runs, pass the union of the observed
+bins, and do not worry about a run that carries a few lowest-bin calls. This
+was measured on NovaSeq 16S only. The run is in
+`results/2026-12-10-q2-bins-120/` (job 47135).
+
 ## How to check
 
 - **Error function alone:** `dev/compare_loess.R` runs R's function on a

@@ -43,6 +43,9 @@ binned:            yes (7 levels: 3, 10, 17, 22, 27, 35, 40)
     of the observed values. A run with only a few calls in a bin gets that
     bin's rates from those few observations; `scripts/plot_errors.R` shows how
     much data sits at each quality.
+    On NovaSeq, Q2 calls in 1% of reads barely changed the table
+    ([measurement](../findings/errfun-r-parity.md#a-few-q2-calls-barely-move-a-novaseq-run));
+    this has not been measured on PacBio.
 
 A SequelIIe run reports `binned: no` and up to 93 distinct values; use the
 [PacBio HiFi workflow](walkthrough-pacbio.md) for those.
