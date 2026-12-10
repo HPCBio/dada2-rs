@@ -13,7 +13,9 @@ we measured when we varied the error model on binned input.
 !!! success "The implementation is not a variable here"
     `binned_qual_errfun` was checked against R's `makeBinnedQualErrfun` by
     feeding **one `trans` matrix** (16 × 38, 76.4 M counts, NovaSeq soil) through
-    both: **608 of 608 cells agree**, worst cell 2.03e-15 on `|log10(ratio)|`.
+    both: **608 of 608 cells agree**, worst cell 2.03e-15 on `|log10(ratio)|`
+    (rerun with [`compare_loess.R`](loess-r-coverage.md#checking-an-errfun-against-r):
+    worst 2.9e-16).
     Unlike the `loess` path there is no fitting surface to differ over — the
     binned errfun is raw MLE per column, linear interpolation between anchors,
     flat extrapolation and a clamp.

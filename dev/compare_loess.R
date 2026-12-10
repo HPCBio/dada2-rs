@@ -15,8 +15,13 @@
 # `params.loess.surface` field (added in the loess-provenance commit).
 # Older JSONs without that field fall back to "direct".
 #
+# `--errfun noqual` and `--errfun binned-qual` JSONs are compared against R
+# DADA2's own noqualErrfun / makeBinnedQualErrfun (the installed package, not a
+# copy). Neither has a smoother, so they must agree to --tol (default 1e-12 on
+# |log10(ours/R)|); the script exits non-zero when one does not (#120).
+#
 # Usage:
-#   Rscript dev/compare_loess.R <learn_errors.json> [more.json ...]
+#   Rscript dev/compare_loess.R <learn_errors.json> [more.json ...] [--tol=1e-12]
 #
 # Interpretation:
 #   - If the JSON was produced with native Rust loess (default learn-errors),
@@ -34,8 +39,21 @@
 suppressPackageStartupMessages(library(jsonlite))
 
 args <- commandArgs(trailingOnly = TRUE)
+tol_arg <- grep("^--tol=", args, value = TRUE)
+TOL <- if (length(tol_arg)) as.numeric(sub("^--tol=", "", tol_arg[1])) else 1e-12
+args <- args[!startsWith(args, "--")]
 if (length(args) < 1L) {
-  stop("Usage: Rscript compare_loess.R <learn_errors.json> [more.json ...]")
+  stop("Usage: Rscript compare_loess.R <learn_errors.json> [more.json ...] [--tol=1e-12]")
+}
+# Exact-errfun files (noqual, binned-qual) that differ beyond TOL.
+FAILED <- character(0)
+
+# R DADA2's own function for the errfuns with no smoother. Loaded only when
+# needed, so loess/pacbio comparisons still run without dada2 installed.
+r_dada2 <- function(name) {
+  if (!requireNamespace("dada2", quietly = TRUE))
+    stop("comparing ", name, " needs the dada2 R package")
+  getExportedValue("dada2", name)
 }
 
 ROW_NAMES <- paste0(rep(c("A", "C", "G", "T"), each = 4L), "2",
@@ -150,9 +168,21 @@ compare_one <- function(path) {
   if (!is.null(em$iterations)) cat(sprintf("  iterations = %d\n", em$iterations))
   if (!is.null(em$converged))  cat(sprintf("  converged = %s\n", em$converged))
 
+  exact <- errfun %in% c("noqual", "binned-qual")
   err_R <- switch(errfun,
     "loess"  = loessErrfun(trans, surface),
     "pacbio" = pacbioErrfun(trans, surface),
+    "noqual" = {
+      pc <- if (!is.null(em$params$errfun_pseudocount)) em$params$errfun_pseudocount else 1
+      cat(sprintf("  pseudocount = %g\n", pc))
+      unname(r_dada2("noqualErrfun")(trans, pseudocount = pc))
+    },
+    "binned-qual" = {
+      bins <- unlist(em$params$errfun_bins)
+      if (is.null(bins)) stop("binned-qual JSON lacks params.errfun_bins")
+      cat(sprintf("  anchors = %s\n", paste(bins, collapse = ",")))
+      unname(r_dada2("makeBinnedQualErrfun")(bins)(trans))
+    },
     {
       cat(sprintf("  errfun = %s not supported for comparison — skipping\n", errfun))
       return(invisible(NULL))
@@ -160,6 +190,20 @@ compare_one <- function(path) {
   )
 
   d <- abs(err_R - err_orig)
+
+  if (exact) {
+    dlog <- abs(log10(err_orig / err_R))
+    dlog[err_orig == err_R] <- 0
+    cat(sprintf("  trans total = %s counts\n", format(sum(trans), big.mark = ",")))
+    cat(sprintf("  cells: %d   bit-identical: %d   |log10(ours/R)| <= %g: %d   worst %.3g\n",
+                length(dlog), sum(err_orig == err_R), TOL, sum(dlog <= TOL), max(dlog)))
+    if (any(dlog > TOL)) {
+      cat(sprintf("  FAIL: %d cell(s) differ beyond %g\n", sum(dlog > TOL), TOL))
+      FAILED <<- c(FAILED, path)
+    } else {
+      cat("  PASS\n")
+    }
+  }
 
   # For pacbio: q<93 is fit by loess (interesting), q=93 by Laplace MLE
   # (should match to machine epsilon).  Summarize separately so the loess
@@ -196,3 +240,8 @@ compare_one <- function(path) {
 }
 
 for (path in args) compare_one(path)
+if (length(FAILED)) {
+  cat(sprintf("\n%d file(s) failed the exact check: %s\n",
+              length(FAILED), paste(FAILED, collapse = ", ")))
+  quit(status = 1)
+}

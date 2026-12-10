@@ -30,7 +30,7 @@ args <- commandArgs(trailingOnly = TRUE)
 all_args <- args
 if (length(args) < 3) stop(paste(
   "usage: write_reference.R <illumina|pacbio> <data-dir> <out.csv>",
-  "[primer_fwd primer_rev] [--pool=false|pseudo|true] [--errfun=loess|binned-qual]",
+  "[primer_fwd primer_rev] [--pool=false|pseudo|true] [--errfun=loess|noqual|binned-qual]",
   "[--binned-quals=2,11,25,37] [--prefiltered] [--threads=N] [--nbases=N] [--max-mismatch=N]",
   "  --pool=pseudo-fixed-err: two pseudo rounds sharing ONE error model (#221)",
   "[--train-samples=FILE] [--sample-order=FILE] [--save-dada]",
@@ -68,13 +68,20 @@ cat(sprintf("pool mode: %s\n",
 
 # Error function, mirroring run_illumina.sh's ERRFUN / ERRFUN_ARGS so the two
 # sides can be pointed at the same model. `binned-qual` needs its anchors.
+# Illumina only: the pacbio branch always uses PacBioErrfun.
 ERRFUN <- flag("errfun", "loess")
 BINNED <- flag("binned-quals")
+if (!ERRFUN %in% c("loess", "noqual", "binned-qual"))
+  stop("--errfun must be loess, noqual or binned-qual, got ", ERRFUN)
 ERRFUN_FN <- if (identical(ERRFUN, "binned-qual")) {
   if (is.na(BINNED)) stop("--errfun=binned-qual requires --binned-quals=a,b,c")
   bins <- as.numeric(strsplit(BINNED, ",")[[1]])
   cat(sprintf("errfun: binned-qual, anchors %s\n", paste(bins, collapse = ",")))
   makeBinnedQualErrfun(bins)
+} else if (identical(ERRFUN, "noqual") && !identical(platform, "pacbio")) {
+  # pseudocount = 1, R's default and dada2-rs --pseudocount's.
+  cat("errfun: noqual (noqualErrfun, pseudocount 1)\n")
+  noqualErrfun
 } else {
   # NB: the pacbio branch ignores this and uses PacBioErrfun. Say so here
   # rather than print "loess" into a PacBio log, which reads as though the
@@ -333,8 +340,12 @@ if (platform == "illumina") {
     ddF <- two_round(filtFs, errF)
     ddR <- two_round(filtRs, errR)
   } else {
-    ddF <- dada(filtFs, err = errF, pool = POOL, multithread = MT)
-    ddR <- dada(filtRs, err = errR, pool = POOL, multithread = MT)
+    # pool="pseudo" re-fits err between rounds with errorEstimationFunction,
+    # which defaults to loessErrfun whatever learnErrors used.
+    ddF <- dada(filtFs, err = errF, pool = POOL, errorEstimationFunction = ERRFUN_FN,
+                multithread = MT)
+    ddR <- dada(filtRs, err = errR, pool = POOL, errorEstimationFunction = ERRFUN_FN,
+                multithread = MT)
   }
   mergers <- mergePairs(ddF, filtFs, ddR, filtRs, maxMismatch = MAX_MISMATCH)
   seqtab <- makeSequenceTable(mergers)

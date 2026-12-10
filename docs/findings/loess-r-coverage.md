@@ -32,12 +32,31 @@ Each R DADA2 error function has a native counterpart.
 |---|---|---|
 | `loessErrfun` | `--errfun loess` (default) | **Exact.** Same `log10((errs+1)/tot)` response, `weights = tot`, NA on `tot == 0`, flat fill outside the fitted range, `[1e-7, 0.25]` clamp, diagonals as `1 − Σ off-diagonals`. |
 | `PacBioErrfun` | `--errfun pacbio` | **Ported.** LOESS on Q0–92 plus `(count + 1) / (total + 4)` at Q93, unclamped as in R. Verified at ASV level (PacBio concordance fixture, 93 = 93 ASVs); no per-fit oracle run yet. Two cosmetic gaps: R prints a message when Q93 is absent and ours falls back silently, and R stops if Q93 is present but not the last column, which our contiguous quality columns cannot produce. |
-| `noqualErrfun` | `--errfun noqual` | **One deliberate difference.** Ours clamps to `[1e-7, 0.25]` and R does not. Measured inert: real rates sit three orders inside the window. No LOESS on either side. |
-| `makeBinnedQualErrfun` | `--errfun binned-qual` | **Ported, not yet verified against R.** Same piecewise-linear interpolation, same stop on out-of-range data, same warning when an observed extreme misses an anchor, same clamp. The tight-tolerance comparison against R's version is open in [#120](https://github.com/HPCBio/dada2-rs/issues/120). |
+| `noqualErrfun` | `--errfun noqual` | **Exact on real data.** Given the same `trans`, every cell agrees to within 1e-16 on MiSeq SOP (forward and reverse), the R package's `sam1F` and NovaSeq soil, at pseudocount 1 and 0.5. One deliberate difference that never fired: ours clamps to `[1e-7, 0.25]` and R does not; real rates sit three orders inside the window. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
+| `makeBinnedQualErrfun` | `--errfun binned-qual` | **Exact.** Given the same `trans` (NovaSeq soil, anchors 11,25,37, 76.4 M counts), 608 of 608 cells agree, worst 2.9e-16 on `\|log10(ratio)\|`. Same piecewise-linear interpolation, same stop on out-of-range data, same warning when an observed extreme misses an anchor, same clamp. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
 | any user errfun | `--errfun external --errfun-cmd …` | **Wire-compatible.** Runs an R or Python errfun inside our self-consistency loop. R's own `loessErrfun` run this way matches R end-to-end to 4e-16. See [Using an external error model](../walkthroughs/external-error-models.md). |
 
 `learnErrors()` output can also be converted and used directly with
 [`learnerrors_to_dada2rs.R`](../scripts/pipeline-helpers.md#learnerrors_to_dada2rsr).
+
+### Checking an errfun against R
+
+`dev/compare_loess.R` takes `learn-errors` JSONs, runs R's error function on
+each one's `trans` and diffs the result against its `err_out`. No inference runs
+on the R side, so a difference can only come from the error function. For
+`loess` and `pacbio` it reports the size of the difference. For `noqual` and
+`binned-qual`, which have no LOESS surface, it calls R DADA2's own functions and
+exits non-zero when a cell differs by more than `--tol` (default 1e-12 on
+`|log10(ratio)|`).
+
+```bash
+dada2-rs learn-errors --errfun noqual --nbases 1000000000000 filtered/*_F.fastq.gz -o errF.json
+Rscript dev/compare_loess.R errF.json
+```
+
+Set `--nbases` above the run total so the trans comes from every read. The check
+is sensitive: changing only the pseudocount recorded in the JSON, from 1 to 5,
+fails all 624 cells ([#120](https://github.com/HPCBio/dada2-rs/issues/120)).
 
 ## The smoother: `loess()` arguments
 

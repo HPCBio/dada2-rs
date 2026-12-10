@@ -148,6 +148,7 @@ def loess_extra():
 #
 #   r-model  R DADA2's learnErrors() fits it, on OUR shared filtered reads,
 #     r-model                    converted to JSON by the shipped converter
+#     r-model:noqual             ... with that errfun (any built-in arm r_errfun_kv maps)
 #
 # Any arm may carry a display label: `r-loess=external:Rscript foo.R` keeps the
 # results table and the output directory readable when the spec is a long
@@ -181,6 +182,19 @@ def _short_label(kind, tokens):
         if kind == "model" else f"{kind}:{os.path.basename(named[-1])}"
 
 
+def r_errfun_kv(spec):
+    """R-script args (`errfun=`, `binned_quals=`) for a built-in errfun spec,
+    or None when R has no counterpart: loess:direct, external, model, r-model."""
+    name, _, param = spec.partition(":")
+    if name == "binned-qual" and param:
+        return ["errfun=binned-qual", f"binned_quals={param}"]
+    if name in ("noqual", "pacbio") and not param:
+        return [f"errfun={name}"]
+    if name == "loess" and param in ("", "interpolate"):
+        return ["errfun=loess"]
+    return None
+
+
 def parse_errfun_arm(arm, platform):
     """Parse an arm string into a dict describing ONE error model:
 
@@ -202,8 +216,11 @@ def parse_errfun_arm(arm, platform):
     name, sep, param = spec.partition(":")
 
     if name == "r-model":
-        if sep:
-            raise _arm_error(arm, "r-model takes no ':' parameter")
+        r_args = r_errfun_kv(param) if sep else []
+        if r_args is None:
+            raise _arm_error(
+                arm, f"R has no counterpart to {param!r}. r-model takes "
+                f"loess, noqual, pacbio or binned-qual:Q,Q,...")
         # Fail here, before any filtering, rather than an hour into a sweep.
         if shutil.which(R_BIN_FOR_ARMS[0]) is None:
             raise _arm_error(
@@ -211,7 +228,7 @@ def parse_errfun_arm(arm, platform):
                 f"executable); this arm fits the model with R DADA2's "
                 f"learnErrors. Point --rscript at it, or drop this arm -- "
                 f"every other arm runs without R.")
-        return {"label": label, "kind": "r-model"}
+        return {"label": label, "kind": "r-model", "r_args": r_args}
 
     if name == "model":
         want = 2 if platform == "illumina" else 1
@@ -688,7 +705,8 @@ def learn_illumina(args, bin_, filtFs, filtRs, outdir, results):
     for step, filts, out in (("learn_fwd", filtFs, errF),
                              ("learn_rev", filtRs, errR)):
         if arm["kind"] == "r-model":
-            r_learn_model(args, filts, out, step, outdir, results)
+            r_learn_model(args, filts, out, step, outdir, results,
+                          extra=arm["r_args"])
             continue
         run_step(step, [bin_, "learn-errors", *map(str, filts),
                  "--nbases", str(int(args.nbases)),
@@ -788,7 +806,7 @@ def learn_pacbio(args, bin_, filts, outdir, results):
     if arm["kind"] == "r-model":
         # R's PacBio learn needs the same alignment params as the dada step,
         # for the reason the comment below gives.
-        extra = [f"band={args.band}"]
+        extra = [f"band={args.band}", *arm["r_args"]]
         if args.homo_gap is not None:
             extra.append(f"homo_gap={args.homo_gap}")
         r_learn_model(args, filts, err, "learn", outdir, results, extra=extra)
@@ -1224,20 +1242,16 @@ def r_common_args(args, statedir):
         # falls back to GAP_PENALTY.
         if args.homo_gap is not None:
             a.append(f"homo_gap={args.homo_gap}")
-    return a
+    return a + (r_errfun_args(args) or [])
 
 
-def r_binned_quals(args):
-    """The anchors when the arm is `binned-qual:<anchors>`, else None.
-
-    The only arm R mirrors: it runs makeBinnedQualErrfun on the same anchors.
-    Every other arm leaves R on loessErrfun (PacBioErrfun for PacBio)."""
-    if not args.errfun_arm or args.platform != "illumina":
-        return None
-    spec = LABEL_RE.match(args.errfun_arm)
-    spec = spec.group(2) if spec else args.errfun_arm
-    name, _, param = spec.partition(":")
-    return param if name == "binned-qual" and param else None
+def r_errfun_args(args):
+    """R-script args for --errfun-arm: [] for the platform default, None when
+    R has no counterpart (the R arm then keeps its default error function)."""
+    if not args.errfun_arm:
+        return []
+    m = LABEL_RE.match(args.errfun_arm)
+    return r_errfun_kv(m.group(2) if m else args.errfun_arm)
 
 
 def run_r_split(args, outdir, results):
@@ -1289,9 +1303,7 @@ def run_r_single(args, outdir):
               f"max_mismatch={args.max_mismatch}"]
         if args.homo_gap is not None:
             a.append(f"homo_gap={args.homo_gap}")
-    bins = r_binned_quals(args)
-    if bins:
-        a.append(f"binned_quals={bins}")
+    a += r_errfun_args(args) or []
     log = outdir / "r_single.log"
     if log.exists():
         log.unlink()
@@ -1425,7 +1437,7 @@ def main():
                         "loess[:direct|:interpolate], noqual, "
                         "binned-qual:Q,Q,..., pacbio, external:<command>, "
                         "model:<json>[:<json>] (pre-fitted, nothing learned), "
-                        "r-model (R DADA2 fits it). Prefix `label=` to rename "
+                        "r-model[:<errfun>] (R DADA2 fits it). Prefix `label=` to rename "
                         "it in the results.")
     p.add_argument("--errfun-sweep", default=None, metavar="ARM,ARM,...",
                    help="dada2-rs-only error-model study: FILTER ONCE, then "
@@ -1570,7 +1582,7 @@ def main():
         # bench_step.R (split) always filters; refuse rather than time a filter
         # on one stack only.
         raise SystemExit("--prefiltered with --run-r needs --r-mode single")
-    if args.run_r and args.errfun_arm and r_binned_quals(args) is None:
+    if args.run_r and r_errfun_args(args) is None:
         print("  note: R has no equivalent of --errfun-arm "
               f"{args.errfun_arm!r}; the R arm uses its default error function.",
               file=sys.stderr)

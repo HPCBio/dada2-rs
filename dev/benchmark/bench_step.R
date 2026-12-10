@@ -26,6 +26,8 @@
 #       trunc_len=240,160 max_ee=2,2 trunc_q=2 max_n=0
 #   Rscript bench_step.R step=dada platform=pacbio statedir=/out/Rstate \
 #       threads=1 band=32 homo_gap=-1
+#   errfun=loess|noqual|binned-qual|pacbio [binned_quals=a,b,c] applies to the
+#   learn steps and to the dada steps (pool=pseudo re-fits err between rounds).
 # ---------------------------------------------------------------------------
 
 suppressPackageStartupMessages(library(dada2))
@@ -72,6 +74,22 @@ dada_input <- function(filts) {
   if (identical(r_derep_mode, "objects")) derepFastq(filts) else filts
 }
 
+# errfun=loess|noqual|binned-qual|pacbio (+ binned_quals=a,b,c): the R function
+# behind each dada2-rs --errfun value. Default is the platform's usual one.
+errfun_name  <- getv("errfun", if (identical(platform, "pacbio")) "pacbio" else "loess")
+binned_quals <- getnv("binned_quals", NULL)
+errfun <- switch(errfun_name,
+  loess  = loessErrfun,
+  noqual = noqualErrfun,
+  pacbio = PacBioErrfun,
+  "binned-qual" = {
+    if (is.null(binned_quals)) stop("errfun=binned-qual needs binned_quals=a,b,c")
+    makeBinnedQualErrfun(binned_quals)
+  },
+  stop("errfun must be loess, noqual, binned-qual or pacbio, got ", errfun_name))
+cat(sprintf("errfun: %s%s\n", errfun_name,
+            if (is.null(binned_quals)) "" else paste0(", anchors ", paste(binned_quals, collapse = ","))))
+
 sp <- function(name) file.path(statedir, name)   # state path helper
 
 timed <- function(name, expr) {
@@ -112,17 +130,20 @@ if (platform == "illumina") {
 
   } else if (step == "learn_fwd") {
     m <- readRDS(sp("manifest.rds"))
-    errF <- timed("learn_fwd", learnErrors(m$filtFs, nbases = nbases, multithread = multithread))
+    errF <- timed("learn_fwd", learnErrors(m$filtFs, nbases = nbases,
+                                         errorEstimationFunction = errfun, multithread = multithread))
     saveRDS(errF, sp("errF.rds"))
 
   } else if (step == "learn_rev") {
     m <- readRDS(sp("manifest.rds"))
-    errR <- timed("learn_rev", learnErrors(m$filtRs, nbases = nbases, multithread = multithread))
+    errR <- timed("learn_rev", learnErrors(m$filtRs, nbases = nbases,
+                                         errorEstimationFunction = errfun, multithread = multithread))
     saveRDS(errR, sp("errR.rds"))
 
   } else if (step == "dada_fwd") {
     m <- readRDS(sp("manifest.rds")); errF <- readRDS(sp("errF.rds"))
     ddF <- timed("dada_fwd", dada(dada_input(m$filtFs), err = errF, pool = pool_flag,
+                                  errorEstimationFunction = errfun,
                                   PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                                   multithread = multithread))
     saveRDS(ddF, sp("ddF.rds"))
@@ -130,6 +151,7 @@ if (platform == "illumina") {
   } else if (step == "dada_rev") {
     m <- readRDS(sp("manifest.rds")); errR <- readRDS(sp("errR.rds"))
     ddR <- timed("dada_rev", dada(dada_input(m$filtRs), err = errR, pool = pool_flag,
+                                  errorEstimationFunction = errfun,
                                   PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                                   multithread = multithread))
     saveRDS(ddR, sp("ddR.rds"))
@@ -194,7 +216,7 @@ if (platform == "illumina") {
   } else if (step == "learn") {
     m <- readRDS(sp("manifest.rds"))
     err <- timed("learn", learnErrors(m$filts, nbases = nbases,
-                                      errorEstimationFunction = PacBioErrfun,
+                                      errorEstimationFunction = errfun,
                                       BAND_SIZE = band, HOMOPOLYMER_GAP_PENALTY = homo,
                                       multithread = multithread))
     saveRDS(err, sp("err.rds"))
@@ -203,6 +225,7 @@ if (platform == "illumina") {
     m <- readRDS(sp("manifest.rds")); err <- readRDS(sp("err.rds"))
     dd <- timed("dada", dada(dada_input(m$filts), err = err, pool = pool_flag, BAND_SIZE = band,
                              HOMOPOLYMER_GAP_PENALTY = homo,
+                             errorEstimationFunction = errfun,
                              PSEUDO_PREVALENCE = pseudo_prev, PSEUDO_ABUNDANCE = pseudo_abund,
                              multithread = multithread))
     saveRDS(dd, sp("dd.rds"))
