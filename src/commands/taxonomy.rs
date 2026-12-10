@@ -10,8 +10,8 @@ use dada2_rs::{cli, misc, taxonomy};
 use misc::{Tagged, read_fasta_records, read_tagged_json};
 use serde::Serialize;
 use taxonomy::{
-    SpeciesHit, SpeciesOptions, SpeciesRef, TaxonomyOptions, TaxonomyRef, assign_species,
-    assign_taxonomy,
+    ModelLayout, SpeciesHit, SpeciesOptions, SpeciesRef, TaxonomyOptions, TaxonomyRef,
+    assign_species, assign_taxonomy,
 };
 
 use misc::WithPath;
@@ -32,7 +32,6 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
         compression: _,
     } = args;
     const MIN_REF_LEN: usize = 20;
-    const LARGE_TABLE_GB: f64 = 8.0;
     const DADA2_UNSPEC: &str = "_DADA2_UNSPECIFIED";
 
     // ---- Read queries ----
@@ -148,25 +147,28 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
 
     let ref_seqs: Vec<&[u8]> = raw_refs.iter().map(|(_, s)| s.as_slice()).collect();
 
-    let table_gb = taxonomy::log_table_bytes(ngenus) as f64 / 1e9;
     if verbose {
         eprintln!(
-            "[assign-taxonomy] {} queries, {} references, {} unique taxa, {} levels, \
-             {table_gb:.2} GB k-mer table",
+            "[assign-taxonomy] {} queries, {} references, {} unique taxa, {} levels",
             queries.len(),
             ref_seqs.len(),
             ngenus,
             nlevel,
         );
     }
-    // Printed before allocating: under overcommit a memory-limited job is
-    // killed on first touch, not refused, so this may be the only message.
-    if table_gb > LARGE_TABLE_GB {
-        eprintln!(
-            "dada2-rs: warning: {ngenus} distinct taxonomy strings need a {table_gb:.1} GB \
-             k-mer table; ending headers at genus (species from assign-species) shrinks it."
-        );
-    }
+    // Development override for A/B runs (#427); normally the size decides.
+    let layout = match std::env::var("DADA2RS_TAX_LAYOUT").as_deref() {
+        Ok("dense") => ModelLayout::Dense,
+        Ok("sparse") => ModelLayout::Sparse,
+        Ok(other) => {
+            eprintln!(
+                "dada2-rs: warning: DADA2RS_TAX_LAYOUT={other:?} is not recognised \
+                 (dense|sparse); choosing by size."
+            );
+            ModelLayout::Auto
+        }
+        Err(_) => ModelLayout::Auto,
+    };
 
     // ---- Run classifier ----
     let pool = rayon::ThreadPoolBuilder::new()
@@ -189,6 +191,7 @@ pub(crate) fn run_assign_taxonomy(args: cli::AssignTaxonomyArgs) -> io::Result<(
                     try_rc,
                     seed,
                     verbose,
+                    layout,
                 },
             )
         })

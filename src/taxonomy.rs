@@ -275,7 +275,8 @@ fn build_sparse(
         offsets.push(offsets.last().unwrap() + r as usize);
     }
     let nnz = offsets[n_kmers];
-    let alloc_err = || table_alloc_error(ngenus, n_kmers);
+    warn_if_large(ngenus, sparse_bytes(nnz));
+    let alloc_err = || model_alloc_error(ngenus, sparse_bytes(nnz));
     let mut genus = try_zeroed::<u32>(nnz).ok_or_else(alloc_err)?;
     let mut delta = try_zeroed::<f32>(nnz).ok_or_else(alloc_err)?;
     let prior: Vec<f32> = n_with
@@ -391,7 +392,7 @@ fn log_table_from_counts<C: KmerCount>(
     // held beside the table: counts[g * n_kmers + km] is the number of genus
     // g0 + g references containing km. Each block's counts go into the table
     // k-mer-major, and n_with[km] sums them over genera.
-    let alloc_err = || table_alloc_error(ngenus, n_kmers);
+    let alloc_err = || model_alloc_error(ngenus, table_bytes(ngenus, n_kmers));
     let mut lgk = n_kmers
         .checked_mul(ngenus)
         .and_then(try_zeroed::<f32>)
@@ -468,13 +469,33 @@ fn try_zeroed<T: Copy + Default>(n: usize) -> Option<Vec<T>> {
     Some(vec![T::default(); n])
 }
 
-fn table_alloc_error(ngenus: usize, n_kmers: usize) -> String {
+fn model_alloc_error(ngenus: usize, bytes: usize) -> String {
     format!(
         "Could not allocate the k-mer model: {ngenus} distinct taxonomy strings need \
-         a {:.1} GB table. End the reference headers at genus and \
+         {:.1} GB. End the reference headers at genus and \
          assign species with assign-species, or use a smaller reference.",
-        table_bytes(ngenus, n_kmers) as f64 / 1e9
+        bytes as f64 / 1e9
     )
+}
+
+/// Models above this get a warning before they are allocated: under
+/// overcommit a memory-limited job is killed on first touch, not refused, so
+/// the warning may be the only message (#424).
+const LARGE_MODEL_BYTES: usize = 8_000_000_000;
+
+fn warn_if_large(ngenus: usize, bytes: usize) {
+    if bytes > LARGE_MODEL_BYTES {
+        eprintln!(
+            "dada2-rs: warning: {ngenus} distinct taxonomy strings need a {:.1} GB k-mer \
+             model; ending headers at genus (species from assign-species) shrinks it.",
+            bytes as f64 / 1e9
+        );
+    }
+}
+
+/// Bytes of a sparse model with `nnz` entries: a u32 genus and an f32 each.
+fn sparse_bytes(nnz: usize) -> usize {
+    nnz * (size_of::<u32>() + size_of::<f32>())
 }
 
 /// Call `f` once for each distinct valid k-mer of `seq`. `seen[km] == stamp`
@@ -591,6 +612,7 @@ pub fn assign_taxonomy(
         try_rc,
         seed,
         verbose,
+        layout,
     } = opts;
     // ---- Validate ----
     let nseq = seqs.len();
@@ -629,24 +651,29 @@ pub fn assign_taxonomy(
     }
 
     let k = TAX_K;
-    // Prototype switch for #427; the layout will be chosen by table size.
-    let model = if std::env::var("DADA2RS_TAX_LAYOUT").as_deref() == Ok("sparse") {
+    let model = if layout.sparse_for(ngenus) {
         let mut refs_by_genus: Vec<Vec<usize>> = vec![Vec::new(); ngenus];
         for (i, &g) in ref_to_genus.iter().enumerate() {
             refs_by_genus[g].push(i);
         }
-        let m = build_sparse(refs, &refs_by_genus, k)?;
-        if verbose {
-            eprintln!(
-                "[assign-taxonomy] sparse k-mer model: {} entries, {:.2} GB",
-                m.genus.len(),
-                m.genus.len() as f64 * 8e-9
-            );
-        }
-        Model::Sparse(m)
+        Model::Sparse(build_sparse(refs, &refs_by_genus, k)?)
     } else {
+        warn_if_large(ngenus, log_table_bytes(ngenus));
         Model::Dense(build_log_table(refs, ref_to_genus, ngenus, k)?)
     };
+    if verbose {
+        match &model {
+            Model::Dense(lgk) => eprintln!(
+                "[assign-taxonomy] k-mer model: dense, {:.2} GB",
+                (lgk.len() * size_of::<f32>()) as f64 / 1e9
+            ),
+            Model::Sparse(m) => eprintln!(
+                "[assign-taxonomy] k-mer model: sparse, {} entries, {:.2} GB",
+                m.genus.len(),
+                sparse_bytes(m.genus.len()) as f64 / 1e9
+            ),
+        }
+    }
 
     if verbose {
         eprintln!("Finished processing reference fasta.");
@@ -747,6 +774,32 @@ pub struct TaxonomyOptions {
     pub try_rc: bool,
     pub seed: u64,
     pub verbose: bool,
+    pub layout: ModelLayout,
+}
+
+/// Which k-mer model [`assign_taxonomy`] builds (#427).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelLayout {
+    /// Sparse when the dense table would exceed [`SPARSE_ABOVE_BYTES`].
+    Auto,
+    Dense,
+    Sparse,
+}
+
+/// Dense table size above which [`ModelLayout::Auto`] builds the sparse model.
+/// Job 46106: sparse was 0.3 s (+8%) slower on SILVA toGenus (1.34 GB dense),
+/// 36% faster on toSpecies (5.2 GB) and faster on every larger reference.
+/// Below it, the dense table keeps R's f32 sums bit for bit.
+pub const SPARSE_ABOVE_BYTES: usize = 2_000_000_000;
+
+impl ModelLayout {
+    fn sparse_for(self, ngenus: usize) -> bool {
+        match self {
+            ModelLayout::Auto => log_table_bytes(ngenus) > SPARSE_ABOVE_BYTES,
+            ModelLayout::Dense => false,
+            ModelLayout::Sparse => true,
+        }
+    }
 }
 
 /// Reference database for [`assign_species`].
@@ -1275,6 +1328,17 @@ mod tests {
         r2g: &[usize],
         gt: &[usize],
     ) -> Vec<(Vec<u8>, Vec<Option<usize>>)> {
+        classify_with(ModelLayout::Auto, order, queries, refs, r2g, gt)
+    }
+
+    fn classify_with(
+        layout: ModelLayout,
+        order: &[usize],
+        queries: &[Vec<u8>],
+        refs: &[Vec<u8>],
+        r2g: &[usize],
+        gt: &[usize],
+    ) -> Vec<(Vec<u8>, Vec<Option<usize>>)> {
         let seqs: Vec<&[u8]> = order.iter().map(|&i| queries[i].as_slice()).collect();
         let refv: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
         let res = assign_taxonomy(
@@ -1290,6 +1354,7 @@ mod tests {
                 try_rc: false,
                 seed: 42,
                 verbose: false,
+                layout,
             },
         )
         .expect("classification failed");
@@ -1298,6 +1363,28 @@ mod tests {
             .enumerate()
             .map(|(pos, &i)| (queries[i].clone(), res.boot_taxa[pos].clone()))
             .collect()
+    }
+
+    /// Every bootstrap replicate picks the same genus with either model (#427):
+    /// the fixture's scores are far from near-ties, so rounding cannot differ.
+    #[test]
+    fn sparse_and_dense_assign_alike() {
+        let (queries, refs, r2g, gt) = fixture();
+        let order: Vec<usize> = (0..queries.len()).collect();
+        let dense = classify_with(ModelLayout::Dense, &order, &queries, &refs, &r2g, &gt);
+        let sparse = classify_with(ModelLayout::Sparse, &order, &queries, &refs, &r2g, &gt);
+        assert_eq!(dense, sparse);
+    }
+
+    /// `Auto` switches to sparse only above [`SPARSE_ABOVE_BYTES`] of dense table.
+    #[test]
+    fn auto_layout_threshold() {
+        let per_string = log_table_bytes(1);
+        let below = SPARSE_ABOVE_BYTES / per_string;
+        assert!(!ModelLayout::Auto.sparse_for(below));
+        assert!(ModelLayout::Auto.sparse_for(below + 1));
+        assert!(!ModelLayout::Auto.sparse_for(5_129)); // SILVA 138.2 toGenus
+        assert!(ModelLayout::Auto.sparse_for(19_743)); // GTDB rs232-2 cut at genus
     }
 
     /// A query matches a reference it is *contained in*, not only one it equals

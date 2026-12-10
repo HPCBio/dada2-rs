@@ -131,20 +131,37 @@ sequence, keyed on the sequence, so a call does not depend on input order or
 thread count. RDP also reseeds per sequence; R uses one stream for all queries
 ([#187](https://github.com/HPCBio/dada2-rs/issues/187)).
 
-The word size is fixed at 8, as in R; RDP can change it but recommends 8. The
-model table holds one value per genus per possible word, 1.34 GB for SILVA
-138.2, and grows fourfold with each step in word size.
+The word size is fixed at 8, as in R; RDP can change it but recommends 8.
 
-The table costs 256 KB per distinct taxonomy string, so references with tens of
-thousands of strings need tens of GB (MIDORI2 at species level, about 225 GB).
-`--verbose` reports the size, a warning is printed above 8 GB, and a table that
-cannot be allocated stops with an error rather than an abort. Ending headers at
-genus, and assigning species with [`assign-species`](assign-species.md), keeps
-it small. Unlike R, which scores the wrong genus past 65,535 strings
+### Large references
+
+R's model is a dense table, one value per word per distinct taxonomy string:
+256 KB a string, 1.34 GB for SILVA 138.2 toGenus and 225 GB for MIDORI2 GB274
+CO1 at species level. Most of those values say only that a string's references
+lack the word, so above 2 GB of dense table dada2-rs stores just the words each
+string contains (a sparse model) and computes the rest. It is smaller and
+faster ([#427](https://github.com/HPCBio/dada2-rs/issues/427), 48 threads):
+
+| reference | strings | dense: peak, time | sparse: peak, time |
+|---|---|---|---|
+| SILVA 138.2 toSpecies, 1,000 PacBio ASVs | 19,833 | 6.2 GB, 17.2 s | 1.8 GB, 11.1 s |
+| SBDI GTDB rs232-2, 1,000 PacBio ASVs | 80,143 | 21.2 GB, 45.8 s | 1.9 GB, 33.6 s |
+| MIDORI2 GB274 CO1 sp, 1,000 sequences | 859,845 | 226.7 GB, 308 s | 12.1 GB, 239 s |
+
+Smaller references, SILVA toGenus included, keep the dense table, whose sums
+match R's bit for bit. The sparse model sums in double precision, so where two
+genera score within rounding of each other an assignment or bootstrap count can
+differ from the dense table's: 1 of 4,448 assignments and 2–8 bootstrap counts
+per 1,000 queries in the runs above.
+
+`--verbose` reports which model was built and its size. A model above 8 GB gets
+a warning before it is allocated, and one that cannot be allocated stops with an
+error naming the number of strings. Ending headers at genus, with species from
+[`assign-species`](assign-species.md), shrinks either model.
+
+Unlike R, which scores the wrong genus past 65,535 strings
 ([dada2#2222](https://github.com/benjjneb/dada2/issues/2222)), dada2-rs indexes
-the table in 64 bits. It has been run on SBDI GTDB rs232-2 (80,143 strings,
-21 GB) and MIDORI2 GB274 CO1 (859,845 strings, 227 GB peak), and a synthetic
-reference checks the rows R confuses
+the model in 64 bits; a synthetic reference checks the rows R confuses
 ([#424](https://github.com/HPCBio/dada2-rs/issues/424)).
 
 ## See also
