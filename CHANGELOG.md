@@ -120,6 +120,11 @@ minor versions may carry breaking changes).
 
 ### Changed
 
+- `assign-taxonomy` holds less beside its k-mer model: per-reference
+  taxonomy strings and headers are dropped once each reference is indexed,
+  and FASTA sequences are stored at their exact size, which also helps the
+  other commands that read FASTA. MIDORI2 CO1 sp peaks at 8.96 GB instead of
+  11.76 GB; output is unchanged.
 - **BREAKING (stderr):** `--verbose` no longer switches on the
   per-comparison timers of `--metrics-attribution` (#236), so a verbose run is
   no longer slowed by measurement; pass `--metrics-attribution` for them. It
