@@ -151,6 +151,12 @@ reader benefit. Three homes, and only three:
   cells. Unported pieces cannot reach a DADA2 error model, and we differ
   deliberately in two degenerate few-anchor corners where R's own answer is
   uninformative.
+- [`binned-qual` and `noqual` match R end to end](errfun-r-parity.md) — with
+  dada2-rs fitting its own model, the forward, reverse and chimera-free tables
+  are identical to R's on 30-sample NovaSeq (`binned-qual`) and 362-sample MiSeq
+  (`noqual`) pooled runs. The last 16 reads came from ulp-level rounding in our
+  error functions, now done in R's order; x86's 80-bit sums are deliberately not
+  emulated.
 - [The LOESS error model: fidelity, and a silent floor](loess-error-model-correctness.md)
   — **the error model is an amplifier**, which is why a smoother gets chased to
   machine precision: the first round of fidelity fixes moved F3D0 from 194

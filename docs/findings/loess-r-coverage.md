@@ -31,9 +31,9 @@ Each R DADA2 error function has a native counterpart.
 | R DADA2 | dada2-rs | status |
 |---|---|---|
 | `loessErrfun` | `--errfun loess` (default) | **Exact.** Same `log10((errs+1)/tot)` response, `weights = tot`, NA on `tot == 0`, flat fill outside the fitted range, `[1e-7, 0.25]` clamp, diagonals as `1 − Σ off-diagonals`. |
-| `PacBioErrfun` | `--errfun pacbio` | **Ported.** LOESS on Q0–92 plus `(count + 1) / (total + 4)` at Q93, unclamped as in R. Verified at ASV level (PacBio concordance fixture, 93 = 93 ASVs); no per-fit oracle run yet. Two cosmetic gaps: R prints a message when Q93 is absent and ours falls back silently, and R stops if Q93 is present but not the last column, which our contiguous quality columns cannot produce. |
-| `noqualErrfun` | `--errfun noqual` | **Exact on real data.** Given the same `trans`, every cell agrees to within 1e-16 on MiSeq SOP (forward and reverse), the R package's `sam1F` and NovaSeq soil, at pseudocount 1 and 0.5. One deliberate difference that never fired: ours clamps to `[1e-7, 0.25]` and R does not; real rates sit three orders inside the window. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
-| `makeBinnedQualErrfun` | `--errfun binned-qual` | **Exact.** Given the same `trans` (NovaSeq soil, anchors 11,25,37, 76.4 M counts), 608 of 608 cells agree, worst 2.9e-16 on `\|log10(ratio)\|`. Same piecewise-linear interpolation, same stop on out-of-range data, same warning when an observed extreme misses an anchor, same clamp. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
+| `PacBioErrfun` | `--errfun pacbio` | **Ported.** LOESS on Q0–92 plus `(count + 1) / (total + 4)` at Q93, unclamped as in R. Verified at ASV level (PacBio concordance fixture, 93 = 93 ASVs); no per-fit oracle run yet. Both warn when Q93 is absent and fall back to plain LOESS ([#98](https://github.com/HPCBio/dada2-rs/issues/98)). One cosmetic gap: R stops if Q93 is present but not the last column, which our contiguous quality columns cannot produce. |
+| `noqualErrfun` | `--errfun noqual` | **Exact.** Given the same `trans`, every cell is bit-identical to arm64 R on MiSeq SOP (forward and reverse), the R package's `sam1F` and NovaSeq soil, at pseudocount 1 and 0.5; x86-64 R differs in 1–3 diagonal cells by ≤1.1e-16. End to end, a 362-sample pooled MiSeq run gives R's tables exactly ([findings](errfun-r-parity.md)). One deliberate difference that never fired: ours clamps to `[1e-7, 0.25]` and R does not; real rates sit three orders inside the window. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
+| `makeBinnedQualErrfun` | `--errfun binned-qual` | **Exact.** Given the same `trans` (NovaSeq soil, anchors 11,25,37, 76.4 M counts), all 608 cells are bit-identical to arm64 R; x86-64 R differs in 1–3 diagonal cells by ≤1.1e-16. End to end, a 30-sample pooled NovaSeq run gives R's tables exactly ([findings](errfun-r-parity.md)). Same piecewise-linear interpolation, same stop on out-of-range data, same warning when an observed extreme misses an anchor, same clamp. Check: [`compare_loess.R`](#checking-an-errfun-against-r). |
 | any user errfun | `--errfun external --errfun-cmd …` | **Wire-compatible.** Runs an R or Python errfun inside our self-consistency loop. R's own `loessErrfun` run this way matches R end-to-end to 4e-16. See [Using an external error model](../walkthroughs/external-error-models.md). |
 
 `learnErrors()` output can also be converted and used directly with
@@ -184,9 +184,8 @@ truncate the manifest ([#214](https://github.com/HPCBio/dada2-rs/pull/214)).
   unported can reach a DADA2 error model. Port a piece only when a decided
   feature needs it, as `span > 1` was ported for [#98](https://github.com/HPCBio/dada2-rs/issues/98).
 - **Do not chase R in the degenerate corners.** Few-column data belongs on
-  `--errfun binned-qual`, and the open question there is agreement with
-  `makeBinnedQualErrfun` ([#120](https://github.com/HPCBio/dada2-rs/issues/120)),
-  not with LOESS.
+  `--errfun binned-qual`, which matches `makeBinnedQualErrfun` end to end
+  ([findings](errfun-r-parity.md)).
 - **Any deliberate divergence starts from an exact baseline.** Robustness,
   alternative weights or a different span are now measurable against a port
   that is exact, so an A/B isolates the change being tested.

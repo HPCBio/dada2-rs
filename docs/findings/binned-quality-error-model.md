@@ -179,12 +179,13 @@ proxy for chimera filtering on data like this.
 
 ## Choosing the wrong errfun for binned input — and how chimera removal hides it
 
-A user who reaches for `--errfun pacbio` on binned PacBio data does not get an
-error, a warning, or the PacBio model. `pacbio_errfun` tests whether the last
-quality column is Q93; on binned input it is not, so the function silently falls
-back to plain LOESS. R's `PacBioErrfun` at least emits a `message()`; dada2-rs
-prints nothing. The run's artifacts are indistinguishable from a legitimate
-`pacbio` run.
+A user who reaches for `--errfun pacbio` on binned PacBio data does not get the
+PacBio model. `pacbio_errfun` tests whether the last quality column is Q93; on
+binned input it is not, so the function falls back to plain LOESS. When this
+section was measured dada2-rs did so silently, where R's `PacBioErrfun` emits a
+`message()`. Since [#98](https://github.com/HPCBio/dada2-rs/issues/98),
+`learn-errors` warns (`binned-input` and `pacbio-no-q93`) and records both keys
+under `input_quality.warnings`; the fitted model is unchanged.
 
 Tested end to end on the real dataset, same reads and same pinned `learn-errors`
 sample, varying only the errfun. **The full chain is worth reading in order,
