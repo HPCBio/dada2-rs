@@ -142,7 +142,9 @@ cannot be allocated stops with an error rather than an abort. Ending headers at
 genus, and assigning species with [`assign-species`](assign-species.md), keeps
 it small. Unlike R, which scores the wrong genus past 65,535 strings
 ([dada2#2222](https://github.com/benjjneb/dada2/issues/2222)), dada2-rs indexes
-the table in 64 bits
+the table in 64 bits. It has been run on SBDI GTDB rs232-2 (80,143 strings,
+21 GB) and MIDORI2 GB274 CO1 (859,845 strings, 227 GB peak), and a synthetic
+reference checks the rows R confuses
 ([#424](https://github.com/HPCBio/dada2-rs/issues/424)).
 
 ## See also
