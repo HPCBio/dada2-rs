@@ -351,6 +351,13 @@ reader benefit. Three homes, and only three:
   faster with identical output**. R's early exit is shown to be redundant in
   that order. A caution: the transpose held two copies and pushed PacBio's peak
   above R's until genera were counted in blocks.
+- [Large taxonomy references](taxonomy-large-references.md) — past 65,535
+  strings R scores the wrong rows; dada2-rs does not, but kept R's 256 KB per
+  string. Above 2 GB of dense table a sparse model stores only the words each
+  string contains, summed in f64: **MIDORI2 CO1 sp 226.7 → 8.8 GB, GTDB
+  21.2 → 1.8 GB, and faster**, identical except at near ties. Half the
+  remaining peak was the FASTA reader and per-reference strings. A saved,
+  memory-mapped model is ruled out: batches touch 81–98% of it.
 - [Inside `b_compare`: the serial remainder](compare-serial-fold.md) — the 329 s
   (48% of `run_dada`) that was neither the parallel map nor the store. Attributed
   first, on the issue's own insistence that an optimisation not be designed

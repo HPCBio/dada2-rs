@@ -146,13 +146,14 @@ faster ([#427](https://github.com/HPCBio/dada2-rs/issues/427), 48 threads):
 |---|---|---|---|
 | SILVA 138.2 toSpecies, 1,000 PacBio ASVs | 19,833 | 6.2 GB, 17.2 s | 1.8 GB, 11.1 s |
 | SBDI GTDB rs232-2, 1,000 PacBio ASVs | 80,143 | 21.2 GB, 45.8 s | 1.9 GB, 33.6 s |
-| MIDORI2 GB274 CO1 sp, 1,000 sequences | 859,845 | 226.7 GB, 308 s | 12.1 GB, 239 s |
+| MIDORI2 GB274 CO1 sp, 1,000 sequences | 859,845 | 226.7 GB, 308 s | 8.8 GB, 239 s |
 
 Smaller references, SILVA toGenus included, keep the dense table, whose sums
 match R's bit for bit. The sparse model sums in double precision, so where two
 genera score within rounding of each other an assignment or bootstrap count can
 differ from the dense table's: 1 of 4,448 assignments and 2–8 bootstrap counts
-per 1,000 queries in the runs above.
+per 1,000 queries in the runs above. The
+[findings page](../findings/taxonomy-large-references.md) has the details.
 
 `--verbose` reports which model was built and its size. A model above 8 GB gets
 a warning before it is allocated, and one that cannot be allocated stops with an

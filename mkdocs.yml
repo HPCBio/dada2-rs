@@ -132,6 +132,7 @@ nav:
     - Batched alignment: findings/batched-alignment.md
     - An exact bound in front of the k-mer screen: findings/screen-bitmap-bound.md
     - The taxonomy classifier's table: findings/taxonomy-table-layout.md
+    - Large taxonomy references: findings/taxonomy-large-references.md
     - Measuring on a NUMA node: findings/measuring-on-numa.md
     - Thread scaling & memory placement: findings/thread-scaling-and-placement.md
     - Pseudo-pooling priors vs error model: findings/pseudo-pooling-priors-vs-error-model.md
