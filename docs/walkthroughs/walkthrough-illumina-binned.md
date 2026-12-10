@@ -137,10 +137,21 @@ To compare the fit against the observed rates:
 Rscript scripts/plot_errors.R errors_fwd.json errors_fwd.pdf
 ```
 
+![Error rates for the forward reads of the five NovaSeq samples, fitted with binned-qual at anchors 11, 25 and 37](img/illumina-binned-errors.png)
+
 Points are sized and coloured by observation mass, so the three populated
 quality columns stand out from the sparse values between them. Those
 in-between values come from dereplication averaging the qualities of the
 reads in each unique sequence.
+
+The black line looks different from a `loess` fit, and that is expected.
+`binned-qual` takes the observed rate at each anchor and interpolates linearly
+between neighbouring anchors, so the line has a kink at each of Q11, Q25 and
+Q37 and stays flat below Q11, where it is extrapolated. Interpolation is linear
+in probability, so on the log axis each segment bends, dropping most steeply
+just before the higher anchor (A→C and T→G between Q11 and Q25). The fit
+ignores the points between anchors, so it can sit well away from them, as it
+does for A→G.
 
 ## 5. Denoise, merge, and build the table
 
