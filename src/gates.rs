@@ -65,6 +65,7 @@ const KNOWN: &[&str] = &[
     "DADA2RS_SIMD",
     "DADA2RS_KMER_BOUND",
     "DADA2RS_DENSE_STORE",
+    "DADA2RS_TAX_LAYOUT",
 ];
 
 /// What happened to a variable that is no longer the current spelling.
