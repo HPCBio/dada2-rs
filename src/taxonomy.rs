@@ -104,19 +104,11 @@ fn tax_karray(seq: &[u8], k: usize) -> Vec<usize> {
 fn get_best_genus(
     karray: &[usize],
     ngenus: usize,
-    lgk: &[f32],
+    model: &Model,
     logp: &mut [f32],
     rng: &mut SmallRng,
 ) -> (usize, f32) {
-    // Every genus's sum, accumulated k-mer by k-mer in `karray` order, so each
-    // is the same f32 sum R computes genus by genus.
-    logp.fill(0.0);
-    for &km in karray {
-        let row = &lgk[km * ngenus..(km + 1) * ngenus];
-        for (acc, &v) in logp.iter_mut().zip(row) {
-            *acc += v;
-        }
-    }
+    model.score(karray, ngenus, logp);
 
     let mut max_g = 0usize;
     let mut max_logp = f32::NEG_INFINITY;
@@ -167,6 +159,195 @@ impl KmerCount for u32 {
     fn value(self) -> f32 {
         self as f32
     }
+}
+
+/// The classifier's model: the dense `log P(kmer | genus)` table, or only its
+/// entries for k-mers a genus contains (#427).
+enum Model {
+    Dense(Vec<f32>),
+    Sparse(SparseModel),
+}
+
+/// `log P(km | g) = ln((c + prior[km]) / d[g])` for `c` references of genus g
+/// containing km, and `ln prior[km] - ln d[g]` when `c = 0`. So a query's score
+/// is `Σ ln prior - n ln d[g]` plus, over the present pairs only,
+/// `ln(c + prior) - ln prior`. Rows are k-mer-major (CSR), genera ascending.
+struct SparseModel {
+    offsets: Vec<usize>,
+    genus: Vec<u32>,
+    delta: Vec<f32>,
+    ln_prior: Vec<f64>,
+    ln_denom: Vec<f64>,
+}
+
+thread_local! {
+    /// Per-thread f64 accumulators for [`Model::Sparse`] scoring.
+    static SPARSE_ACC: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Model {
+    /// Each genus's score for the k-mer windows `karray`, into `logp`.
+    fn score(&self, karray: &[usize], ngenus: usize, logp: &mut [f32]) {
+        logp.fill(0.0);
+        match self {
+            // Accumulated k-mer by k-mer in `karray` order, so each genus gets
+            // the same f32 sum R computes genus by genus.
+            Model::Dense(lgk) => {
+                for &km in karray {
+                    let row = &lgk[km * ngenus..(km + 1) * ngenus];
+                    for (acc, &v) in logp.iter_mut().zip(row) {
+                        *acc += v;
+                    }
+                }
+            }
+            // Summed in f64: the shared term (~1e3) and each genus's deltas
+            // (~5e2) cancel against `n ln d` to a score of ~1e2, and in f32
+            // that left ~1e-3 of error that differs between genera.
+            Model::Sparse(m) => SPARSE_ACC.with_borrow_mut(|acc| {
+                acc.clear();
+                acc.resize(ngenus, 0.0);
+                let mut base = 0.0f64;
+                for &km in karray {
+                    base += m.ln_prior[km];
+                    let (lo, hi) = (m.offsets[km], m.offsets[km + 1]);
+                    for (&g, &d) in m.genus[lo..hi].iter().zip(&m.delta[lo..hi]) {
+                        acc[g as usize] += d as f64;
+                    }
+                }
+                let n = karray.len() as f64;
+                for ((lp, &a), &ld) in logp.iter_mut().zip(acc.iter()).zip(&m.ln_denom) {
+                    *lp = (base + a - n * ld) as f32;
+                }
+            }),
+        }
+    }
+}
+
+/// Build the sparse model: one pass for row lengths and per-k-mer reference
+/// counts, then one per genus block to fill the rows in genus order.
+fn build_sparse(
+    refs: &[&[u8]],
+    refs_by_genus: &[Vec<usize>],
+    k: usize,
+) -> Result<SparseModel, String> {
+    let n_kmers = 1usize << (2 * k);
+    let ngenus = refs_by_genus.len();
+    let nref: usize = refs_by_genus.iter().map(Vec::len).sum();
+
+    // Pass 1: genera per k-mer and references per k-mer.
+    let (row_len, n_with) = refs_by_genus
+        .par_iter()
+        .fold(
+            || {
+                let z = || vec![0u32; n_kmers];
+                (z(), z(), z(), vec![0u32; n_kmers], Vec::new())
+            },
+            |(mut row_len, mut n_with, mut count, mut seen, mut touched), members| {
+                for &i in members {
+                    distinct_kmers(refs[i], k, i as u32 + 1, &mut seen, |km| {
+                        if count[km] == 0 {
+                            touched.push(km);
+                        }
+                        count[km] += 1;
+                    });
+                }
+                for km in touched.drain(..) {
+                    row_len[km] += 1;
+                    n_with[km] += count[km];
+                    count[km] = 0;
+                }
+                (row_len, n_with, count, seen, touched)
+            },
+        )
+        .map(|(r, n, ..)| (r, n))
+        .reduce(
+            || (vec![0u32; n_kmers], vec![0u32; n_kmers]),
+            |(mut ra, mut na), (rb, nb)| {
+                ra.iter_mut().zip(&rb).for_each(|(a, b)| *a += b);
+                na.iter_mut().zip(&nb).for_each(|(a, b)| *a += b);
+                (ra, na)
+            },
+        );
+
+    let mut offsets = Vec::with_capacity(n_kmers + 1);
+    offsets.push(0usize);
+    for &r in &row_len {
+        offsets.push(offsets.last().unwrap() + r as usize);
+    }
+    let nnz = offsets[n_kmers];
+    let alloc_err = || table_alloc_error(ngenus, n_kmers);
+    let mut genus = try_zeroed::<u32>(nnz).ok_or_else(alloc_err)?;
+    let mut delta = try_zeroed::<f32>(nnz).ok_or_else(alloc_err)?;
+    let prior: Vec<f32> = n_with
+        .iter()
+        .map(|&n| (n as f32 + 0.5) / (1.0 + nref as f32))
+        .collect();
+    let ln_prior: Vec<f64> = prior.iter().map(|&p| (p as f64).ln()).collect();
+
+    // Pass 2: per genus block, count, then append each genus's present k-mers
+    // to their rows. Rows are split into disjoint k-mer chunks so the append
+    // runs in parallel; `fill[km]` is the next free slot of row km.
+    const CHUNK: usize = 256;
+    let mut fill: Vec<usize> = offsets[..n_kmers].to_vec();
+    let mut counts = vec![0u32; GENUS_BLOCK.min(ngenus.max(1)) * n_kmers];
+    for (gb, block) in refs_by_genus.chunks(GENUS_BLOCK).enumerate() {
+        let g0 = gb * GENUS_BLOCK;
+        let counts = &mut counts[..block.len() * n_kmers];
+        counts
+            .par_chunks_mut(n_kmers)
+            .zip(block.par_iter())
+            .for_each_init(
+                || vec![0u32; n_kmers],
+                |seen, (row, members)| {
+                    row.fill(0);
+                    for &i in members {
+                        distinct_kmers(refs[i], k, i as u32 + 1, seen, |km| row[km] += 1);
+                    }
+                },
+            );
+        let counts = &*counts;
+
+        let mut parts = Vec::with_capacity(n_kmers / CHUNK);
+        let (mut g_rest, mut d_rest) = (&mut genus[..], &mut delta[..]);
+        for c in 0..n_kmers.div_ceil(CHUNK) {
+            let (lo, hi) = (c * CHUNK, ((c + 1) * CHUNK).min(n_kmers));
+            let len = offsets[hi] - offsets[lo];
+            let (gh, gt) = std::mem::take(&mut g_rest).split_at_mut(len);
+            let (dh, dt) = std::mem::take(&mut d_rest).split_at_mut(len);
+            (g_rest, d_rest) = (gt, dt);
+            parts.push((lo, hi, gh, dh));
+        }
+        parts
+            .into_par_iter()
+            .zip(fill.par_chunks_mut(CHUNK))
+            .for_each(|((lo, hi, gs, ds), fill)| {
+                let base = offsets[lo];
+                for (j, km) in (lo..hi).enumerate() {
+                    for (g, row) in counts.chunks(n_kmers).enumerate() {
+                        let c = row[km];
+                        if c > 0 {
+                            let at = fill[j] - base;
+                            gs[at] = (g0 + g) as u32;
+                            ds[at] =
+                                ((c as f32 + prior[km]) as f64).ln() as f32 - ln_prior[km] as f32;
+                            fill[j] += 1;
+                        }
+                    }
+                }
+            });
+    }
+
+    let ln_denom = refs_by_genus
+        .iter()
+        .map(|m| (m.len() as f64 + 1.0).ln())
+        .collect();
+    Ok(SparseModel {
+        offsets,
+        genus,
+        delta,
+        ln_prior,
+        ln_denom,
+    })
 }
 
 /// Table of `log P(kmer | genus)`, k-mer-major (`lgk[km * ngenus + g]`): the
@@ -320,7 +501,7 @@ fn classify_seq(
     rc: Option<&[u8]>,
     k: usize,
     ngenus: usize,
-    lgk: &[f32],
+    model: &Model,
     logp: &mut [f32],
     rng: &mut SmallRng,
 ) -> Option<(usize, Vec<usize>)> {
@@ -329,12 +510,12 @@ fn classify_seq(
     }
 
     let karray = tax_karray(seq, k);
-    let (mut best_g, mut best_logp) = get_best_genus(&karray, ngenus, lgk, logp, rng);
+    let (mut best_g, mut best_logp) = get_best_genus(&karray, ngenus, model, logp, rng);
     let mut best_karray = karray;
 
     if let Some(rc_seq) = rc {
         let karray_rc = tax_karray(rc_seq, k);
-        let (g_rc, logp_rc) = get_best_genus(&karray_rc, ngenus, lgk, logp, rng);
+        let (g_rc, logp_rc) = get_best_genus(&karray_rc, ngenus, model, logp, rng);
         if logp_rc > best_logp {
             best_g = g_rc;
             best_logp = logp_rc;
@@ -448,7 +629,24 @@ pub fn assign_taxonomy(
     }
 
     let k = TAX_K;
-    let lgk = build_log_table(refs, ref_to_genus, ngenus, k)?;
+    // Prototype switch for #427; the layout will be chosen by table size.
+    let model = if std::env::var("DADA2RS_TAX_LAYOUT").as_deref() == Ok("sparse") {
+        let mut refs_by_genus: Vec<Vec<usize>> = vec![Vec::new(); ngenus];
+        for (i, &g) in ref_to_genus.iter().enumerate() {
+            refs_by_genus[g].push(i);
+        }
+        let m = build_sparse(refs, &refs_by_genus, k)?;
+        if verbose {
+            eprintln!(
+                "[assign-taxonomy] sparse k-mer model: {} entries, {:.2} GB",
+                m.genus.len(),
+                m.genus.len() as f64 * 8e-9
+            );
+        }
+        Model::Sparse(m)
+    } else {
+        Model::Dense(build_log_table(refs, ref_to_genus, ngenus, k)?)
+    };
 
     if verbose {
         eprintln!("Finished processing reference fasta.");
@@ -464,7 +662,7 @@ pub fn assign_taxonomy(
             |logp, j| {
                 let mut rng = make_rng(seed, seqs[j]);
                 let rc = if try_rc { Some(rcs[j]) } else { None };
-                classify_seq(seqs[j], rc, k, ngenus, &lgk, logp, &mut rng)
+                classify_seq(seqs[j], rc, k, ngenus, &model, logp, &mut rng)
             },
         )
         .collect();
@@ -494,7 +692,8 @@ pub fn assign_taxonomy(
                             })
                             .collect();
 
-                        let (boot_g, _) = get_best_genus(&bootarray, ngenus, &lgk, logp, &mut rng);
+                        let (boot_g, _) =
+                            get_best_genus(&bootarray, ngenus, &model, logp, &mut rng);
                         *b = Some(boot_g);
 
                         // Count levels where boot_g and best_g agree, stopping at first mismatch.
@@ -995,7 +1194,7 @@ mod tests {
         let n_kmers = 1usize << (2 * TAX_K);
         let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
         let naive = naive_log_table(&refs, &ref_to_genus, ngenus, TAX_K);
-        let lgk = build_log_table(&refs, &ref_to_genus, ngenus, TAX_K).unwrap();
+        let lgk = Model::Dense(build_log_table(&refs, &ref_to_genus, ngenus, TAX_K).unwrap());
         let mut logp = vec![0.0f32; ngenus];
 
         let mut ties = 0;
@@ -1020,6 +1219,53 @@ mod tests {
             }
         }
         assert!(ties > 0, "fixture produced no ties; the test cannot fail");
+    }
+
+    /// The sparse model must score every genus as the dense table does, up to
+    /// summation order, and keep exact ties exact (#427): genera 4-7 duplicate
+    /// 0-3, so their scores must be bit-equal.
+    #[test]
+    fn sparse_scores_match_dense() {
+        let (queries, mut refs, mut ref_to_genus, _) = fixture();
+        for i in 0..refs.len() {
+            refs.push(refs[i].clone());
+            ref_to_genus.push(ref_to_genus[i] + 4);
+        }
+        let ngenus = 8;
+        let refs: Vec<&[u8]> = refs.iter().map(|r| r.as_slice()).collect();
+        let mut refs_by_genus = vec![Vec::new(); ngenus];
+        for (i, &g) in ref_to_genus.iter().enumerate() {
+            refs_by_genus[g].push(i);
+        }
+        let dense = Model::Dense(build_log_table(&refs, &ref_to_genus, ngenus, TAX_K).unwrap());
+        let sparse = Model::Sparse(build_sparse(&refs, &refs_by_genus, TAX_K).unwrap());
+        let (mut a, mut b) = (vec![0.0f32; ngenus], vec![0.0f32; ngenus]);
+        for q in &queries {
+            let karray = tax_karray(q, TAX_K);
+            dense.score(&karray, ngenus, &mut a);
+            sparse.score(&karray, ngenus, &mut b);
+            // Against the dense table's own values summed in f64, sparse must
+            // be within 1e-4 (it measured ~1e-5; dense's f32 sum ~4e-4).
+            let Model::Dense(lgk) = &dense else {
+                unreachable!()
+            };
+            for g in 0..ngenus {
+                let exact: f64 = karray.iter().map(|&km| lgk[km * ngenus + g] as f64).sum();
+                assert!(
+                    (b[g] as f64 - exact).abs() < 1e-4,
+                    "genus {g}: {} vs {exact}",
+                    b[g]
+                );
+                assert!(
+                    (a[g] as f64 - exact).abs() < 1e-2,
+                    "genus {g}: dense {}",
+                    a[g]
+                );
+            }
+            for g in 0..4 {
+                assert_eq!(b[g].to_bits(), b[g + 4].to_bits());
+            }
+        }
     }
 
     fn classify(
