@@ -46,7 +46,9 @@ pub use crate::loess::{DEFAULT_MAX_ERROR_RATE, DEFAULT_MIN_ERROR_RATE, LoessConf
 /// ```
 ///
 /// Diagonal (self-transition) entries are inserted as
-/// `1 − sum(off-diagonals for that source nucleotide)`, mirroring the R code.
+/// `1 − ((a + b) + c)`, the order of R's `1 - colSums(est[1:3,])`. Matches R
+/// bit for bit where `long double` is `double` (arm64); x86 R sums in 80-bit,
+/// which we do not emulate (#120).
 fn expand_err_matrix(off_diag: &[f64], nq: usize) -> Vec<f64> {
     debug_assert_eq!(off_diag.len(), 12 * nq);
 
@@ -71,7 +73,7 @@ fn expand_err_matrix(off_diag: &[f64], nq: usize) -> Vec<f64> {
             for (k, &fr) in full_rows.iter().enumerate() {
                 err[fr * nq + q] = vals[k];
             }
-            err[diag_row * nq + q] = 1.0 - vals[0] - vals[1] - vals[2];
+            err[diag_row * nq + q] = 1.0 - ((vals[0] + vals[1]) + vals[2]);
         }
     }
 
@@ -382,14 +384,16 @@ pub fn binned_qual_errfun(
                 let hi_p = p[hi_q];
 
                 if lo_p.is_finite() && hi_p.is_finite() {
-                    let steps = hi_q - lo_q + 1;
-                    for k in 0..steps {
-                        let t = if steps > 1 {
-                            k as f64 / (steps - 1) as f64
-                        } else {
-                            0.0
+                    // R's seq(loP, hiP, length.out = n): exact endpoints, and
+                    // from + k * ((to - from) / n1) between them (#120).
+                    let n1 = hi_q - lo_q;
+                    let by = (hi_p - lo_p) / n1 as f64;
+                    for k in 0..=n1 {
+                        pred[lo_q + k] = match k {
+                            0 => lo_p,
+                            k if k == n1 => hi_p,
+                            k => lo_p + k as f64 * by,
                         };
-                        pred[lo_q + k] = lo_p * (1.0 - t) + hi_p * t;
                     }
                 }
             }
