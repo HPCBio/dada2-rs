@@ -234,6 +234,14 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
+- Error models use R's arithmetic for the diagonal, `1 - ((a + b) + c)`, and
+  `binned-qual` interpolates as R's `seq()` does (#120). Rounding differences
+  of about 1e-16 had moved 16 reads between two ASVs on a pooled NovaSeq run
+  whose error model had not converged. Given the same transition counts,
+  `noqual` and `binned-qual` now match R bit for bit, except for occasional
+  diagonal cells on x86, where R sums in 80-bit precision. `binned-qual` on
+  NovaSeq 16S and `noqual` on MiSeq now give tables identical to R. `loess`
+  diagonals move by at most 1.1e-16, and MiSeq SOP tables are unchanged.
 - `dev/analyze_thread_sweep.py` reads each run's `--metrics-json`
   (`dada.<READ>.metrics.json` beside the log) for the phase times, `busy`, map
   efficiency and screen/align split (#425). Since #162 it had parsed stderr
