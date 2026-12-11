@@ -6,7 +6,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0, so
 minor versions may carry breaking changes).
 
 
-## [Unreleased]
+## [0.6.0] - 2026-12-10
 
 ### Added
 
@@ -84,7 +84,6 @@ minor versions may carry breaking changes).
 - The `dada`, `dada-pooled` and `dada-pseudo` JSON `params` record the
   alignment model when it differs from R's: `end_model`, `align_backend` with
   `wfa_max_edits`, and `gap_open_p` (#313).
-
 - ASV lineage in the `dada`, `dada-pooled` and `dada-pseudo` JSON (#306): each
   ASV's `cluster` id, the cluster it split from (`birth_from`), and its nearest
   other ASV with substitutions and indel events (`nearest`, `nearest_hamming`,
@@ -234,6 +233,10 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
+-  `make-sequence-table` now stops if a sample name appears in more than one
+  input, including names set with `--sample-names`. The error lists the repeated
+  names and points to `merge-sequence-tables`. Inputs with unique names produce
+  the same output as before.
 - Error models use R's arithmetic for the diagonal, `1 - ((a + b) + c)`, and
   `binned-qual` interpolates as R's `seq()` does (#120). Rounding differences
   of about 1e-16 had moved 16 reads between two ASVs on a pooled NovaSeq run
@@ -677,7 +680,8 @@ output are marked **BREAKING** below.
   `remove-bimera-denovo`, `assign-taxonomy` / `assign-species`, sequence-table
   helpers).
 
-[Unreleased]: https://github.com/HPCBio/dada2-rs/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/HPCBio/dada2-rs/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/HPCBio/dada2-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/HPCBio/dada2-rs/compare/v0.2.0...v0.5.0
 [0.2.0]: https://github.com/HPCBio/dada2-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/HPCBio/dada2-rs/releases/tag/v0.1.0
