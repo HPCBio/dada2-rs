@@ -156,8 +156,8 @@ version with a build hash; take the current one from
 no `latest` tag, so a pull without a tag fails.
 
 ```bash
-docker pull quay.io/biocontainers/dada2-rs:0.6.0--hfa8f182_0
-singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:0.6.0--hfa8f182_0
+docker pull quay.io/biocontainers/dada2-rs:0.5.0--hfa8f182_0
+singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:0.5.0--hfa8f182_0
 ```
 
 ## Verify
