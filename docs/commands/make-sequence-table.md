@@ -19,6 +19,11 @@ input order. Only applies to
 single-sample `dada` files; `merge-pairs` files carry sample names internally.
 If provided, the length must match the number of inputs.
 
+Sample names must be unique across all inputs. To combine runs that repeat a
+sample, build one table per run and join them with
+[`merge-sequence-tables`](merge-sequence-tables.md), which stops on repeated
+names or sums them (`--repeats sum`).
+
 ## Filtering
 
 **`--min-len`** / **`--max-len`** — discard ASV sequences shorter / longer than

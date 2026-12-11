@@ -10,7 +10,7 @@
 //! ```
 //! Rows = samples, columns = sequences (ordered by decreasing total abundance by default).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -181,7 +181,7 @@ fn parse_file(path: &Path, sample_name: Option<&str>) -> io::Result<Vec<SampleCo
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "{}: dada2_rs_command={other:?}, expected 'dada', 'dada-pooled', or 'merge-pairs'",
+                "{}: dada2_rs_command={other:?}, expected 'dada', 'dada-pooled', 'dada-pseudo', or 'merge-pairs'",
                 path.display()
             ),
         )),
@@ -298,6 +298,40 @@ mod column_order_tests {
             let t = make_sequence_table(&[path.as_path()], None, order, HashAlgo::Md5).unwrap();
             assert_eq!(t.sequences, seqs);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two runs that share a sample name must not become two rows with one
+    /// name; that is `merge-sequence-tables`' job.
+    #[test]
+    fn repeated_sample_names_are_rejected() {
+        let dir =
+            std::env::temp_dir().join(format!("dada2rs_seqtab_dupname_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |file: &str| {
+            let path = dir.join(file);
+            std::fs::write(
+                &path,
+                r#"{"dada2_rs_command":"merge-pairs","samples":[
+                    {"sample":"s1","merged":[{"sequence":"ACGT","abundance":5,"accept":true}]},
+                    {"sample":"s2","merged":[{"sequence":"ACGT","abundance":3,"accept":true}]}]}"#,
+            )
+            .unwrap();
+            path
+        };
+        let (a, b) = (run("run1.json"), run("run2.json"));
+        let err = make_sequence_table(
+            &[a.as_path(), b.as_path()],
+            None,
+            OrderBy::None,
+            HashAlgo::Md5,
+        )
+        .err()
+        .expect("repeated sample names should be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("s1, s2"), "{err}");
+        assert!(err.to_string().contains("merge-sequence-tables"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -509,6 +543,26 @@ pub fn make_sequence_table(
         let name_override = sample_names.and_then(|ns| ns.get(i)).map(String::as_str);
         let mut parsed = parse_file(path, name_override)?;
         all_samples.append(&mut parsed);
+    }
+
+    // R's makeSequenceTable allows repeated row names; downstream steps key
+    // on the sample name, so two rows with one name would be ambiguous.
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut repeated: Vec<&str> = Vec::new();
+    for s in &all_samples {
+        if !seen.insert(&s.name) && !repeated.contains(&s.name.as_str()) {
+            repeated.push(&s.name);
+        }
+    }
+    if !repeated.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "sample name(s) repeated across inputs: {}; give unique --sample-names, \
+                 or build one table per run and combine them with merge-sequence-tables",
+                repeated.join(", ")
+            ),
+        ));
     }
 
     // Collect all unique sequences in first-seen order.
