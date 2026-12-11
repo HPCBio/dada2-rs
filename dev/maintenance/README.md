@@ -38,8 +38,9 @@ yanked but never replaced, so everything a user reads must be right before step
      changelog's headline items, and every relative link (pages under `docs/`
      move);
    - `docs/index.md` and `docs/installation.md` for the same. Move the ghcr
-     Docker examples to `X.Y.Z`. Leave the BioContainers tags alone until
-     step 6: they carry a build hash that does not exist yet.
+     Docker examples to `X.Y.Z`. The BioContainers section names no version:
+     a tag's build hash exists only after Bioconda builds the release, so the
+     docs look the newest tag up instead.
 3. **Dry run:** `just publish-crate --dry-run` packages and verifies with no
    warnings and leaves the working tree clean. Check the file count against the
    last release; growth usually means a new directory needs an `exclude`:
@@ -73,10 +74,9 @@ yanked but never replaced, so everything a user reads must be right before step
    The crate records the commit it was packaged from, so publishing from any
    other commit makes the two differ. The Bioconda build still works then, but
    from a crate that is not the published one.
-6. **Bioconda:** review the bot's version-bump PR (see below). Once it merges
-   and BioContainers publishes the image, set the BioContainers tags in
-   `docs/installation.md` on `main` to the new `X.Y.Z--<hash>` from
-   [quay.io](https://quay.io/repository/biocontainers/dada2-rs?tab=tags).
+6. **Bioconda:** review the bot's version-bump PR (see below). Once it merges,
+   check that the lookup in `docs/installation.md` → BioContainers returns the
+   new `X.Y.Z--<hash>` tag.
 7. **Reopen:** add an empty `## [Unreleased]` section and its
    `compare/vX.Y.Z...HEAD` link to `CHANGELOG.md` on `main`, so new entries do
    not land in the released section (v0.2.0 was tagged without this). In the

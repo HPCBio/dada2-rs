@@ -150,15 +150,25 @@ The image's entrypoint is `dada2-rs`, so arguments go straight to it.
 ### BioContainers (Docker and Singularity)
 
 [BioContainers](https://biocontainers.pro) builds images from the
-[Bioconda](#bioconda) package, so they share its portable build. Tags pair the
-version with a build hash; take the current one from
-[quay.io](https://quay.io/repository/biocontainers/dada2-rs?tab=tags). There is
-no `latest` tag, so a pull without a tag fails.
+[Bioconda](#bioconda) package, so they share its portable build. Use them where
+the Bioconda build is what you want, as on Galaxy or with Singularity; for the
+newest release without looking up a tag, use the [ghcr images](#docker) above.
+
+A tag pairs the version with a build hash, such as `0.5.0--hfa8f182_0`, and
+there is no `latest`, so a pull without a tag fails. A new version appears a
+day or more after its release, once Bioconda has built it. To get the newest
+tag (needs `jq`):
 
 ```bash
-docker pull quay.io/biocontainers/dada2-rs:0.5.0--hfa8f182_0
-singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:0.5.0--hfa8f182_0
+TAG=$(curl -s 'https://quay.io/api/v1/repository/biocontainers/dada2-rs/tag/?onlyActiveTags=true' \
+  | jq -r '.tags | max_by(.start_ts) | .name')
+docker pull quay.io/biocontainers/dada2-rs:$TAG
+singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:$TAG
 ```
+
+All tags are listed on
+[quay.io](https://quay.io/repository/biocontainers/dada2-rs?tab=tags); pin one
+for reproducible runs.
 
 ## Verify
 
