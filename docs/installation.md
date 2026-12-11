@@ -132,17 +132,17 @@ roughly 2013 and later) that is faster.
 
 | Tag | Image |
 |---|---|
-| `X.Y.Z`, e.g. `0.5.0` | that release |
-| `X.Y`, e.g. `0.5` | newest release in that series |
+| `X.Y.Z`, e.g. `0.6.0` | that release |
+| `X.Y`, e.g. `0.6` | newest release in that series |
 | `latest` | newest release |
 | `main` | tip of the `main` branch, unreleased |
 
-Each tag has an `-opt` twin (`0.5.0-opt`, `latest-opt`, `main-opt`). Pin
+Each tag has an `-opt` twin (`0.6.0-opt`, `latest-opt`, `main-opt`). Pin
 `X.Y.Z` for reproducible runs.
 
 ```bash
-docker pull ghcr.io/hpcbio/dada2-rs:0.5.0
-docker run --rm -v "$PWD":/data -w /data ghcr.io/hpcbio/dada2-rs:0.5.0 --help
+docker pull ghcr.io/hpcbio/dada2-rs:0.6.0
+docker run --rm -v "$PWD":/data -w /data ghcr.io/hpcbio/dada2-rs:0.6.0 --help
 ```
 
 The image's entrypoint is `dada2-rs`, so arguments go straight to it.
@@ -156,8 +156,8 @@ version with a build hash; take the current one from
 no `latest` tag, so a pull without a tag fails.
 
 ```bash
-docker pull quay.io/biocontainers/dada2-rs:0.5.0--hfa8f182_0
-singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:0.5.0--hfa8f182_0
+docker pull quay.io/biocontainers/dada2-rs:0.6.0--hfa8f182_0
+singularity pull https://depot.galaxyproject.org/singularity/dada2-rs:0.6.0--hfa8f182_0
 ```
 
 ## Verify
