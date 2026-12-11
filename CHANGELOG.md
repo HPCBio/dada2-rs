@@ -14,8 +14,8 @@ minor versions may carry breaking changes).
   exact-match union of two or more sequence tables, with `--repeats error|sum`,
   `--try-rc` and `--order-by`. It warns when the inputs' modal ASV lengths
   differ, a sign the runs were trimmed differently. Tables record which input
-  each sample came from in `sample_sources`. Matches R 1.42.0 on the MiSeq,
-  NovaSeq 16S and PacBio 95 benchmark tables. See
+  each sample came from in `sample_sources`. Matches DADA2 1.42.0 (using R 4.6.2),
+  on the MiSeq, NovaSeq 16S and PacBio 95 benchmark tables. See
   [`merge-sequence-tables`](docs/commands/merge-sequence-tables.md).
 - `collapse-no-mismatch` (#310) ports R's `collapseNoMismatch`, and with
   `--flag-only` R's `isShiftDenovo`; `--report` writes one TSV row per
