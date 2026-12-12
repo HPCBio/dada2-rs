@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0, so
 minor versions may carry breaking changes).
 
+## [Unreleased]
 
 ## [0.6.0] - 2026-12-11
 
