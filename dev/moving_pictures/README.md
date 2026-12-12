@@ -14,6 +14,8 @@ the site or the lane. Lanes 3 vs 4 and 5 vs 6 compare lanes within one site.
 | --- | --- |
 | `run_pilot.sh` | Pilot steps for #105 (filter, then error models), one per subcommand |
 | `summarize_pilot.py` | Per sample, per model: failed reads (`--failed-uniques`) and ASVs; group-by-model matrices |
+| `subsample_fastq.py` | Seeded subsample of N reads from a FASTQ (fewer reads → copied whole) |
+| `model_rates.py` | learn-errors models vs a reference: transition-weighted rate ratio per quality band |
 | `demux_emp_single.py` | Split the EMP sequence + barcode FASTQs into per-sample FASTQs by exact barcode match; `--lane-from-id` drops reads whose header lane differs from the sample's `L<n>` |
 
 ## Demultiplexing
@@ -56,5 +58,32 @@ model at Q35–40, where most bases sit:
   The training set changes every group the same way (more or fewer ASVs).
 - Lanes 3 and 4 hold one site but differ 2.6× in rate. Lane 3 is shallow, so
   this fits lumped variants inflating the fit on shallow, diverse samples
-  (#319) better than a lane effect. Subsampling lane 4 to lane 3's depth and
-  refitting would test that.
+  (#319) better than a lane effect. The `depth` step tests it below.
+
+### Depth per sample drives the fitted rate
+
+`depth` subsamples every sample of a group to 1k, 2k or 4k filtered reads
+(5 seeds each) and refits. Lane 3 samples hold 951–1,344 filtered reads and
+lane 5 samples 1,793–2,539. Q35–40 rate vs the `all` model, median over seeds
+[range]:
+
+| Group | 1k/sample | 2k/sample | 4k/sample | full |
+| --- | --- | --- | --- | --- |
+| gut, lane 1 | 1.62 [1.55–1.74] | 1.12 | 0.78 | 0.55 (~8k) |
+| right palm, lane 3 | 3.53 [3.44–3.63] | — | — | 3.16 (~1.2k) |
+| right palm, lane 4 | 3.92 [3.73–4.26] | 2.89 | 1.99 | 1.21 (~9.6k) |
+| tongue, lane 5 | 0.92 [0.85–0.97] | — | — | 0.67 (~2k) |
+| tongue, lane 6 | 1.07 [0.93–1.19] | 0.75 | 0.58 | 0.48 (~6.9k) |
+
+- In every group the fitted rate falls as depth per sample rises, and it has not
+  levelled off at the full depth (~10k). The `all` reference is itself a
+  depth-inflated fit; the ratios are relative.
+- At matched depth, each site's two lanes agree: right palm 3.53 vs 3.92 at
+  1k, tongue lane 5 full (0.67, ~2k) vs lane 6 at 2k (0.75). Depth accounts
+  for the within-site lane gap (3.16 vs 1.21, 0.67 vs 0.48).
+- Sites still differ at matched depth: at 1k per sample right palm is ~2.4×
+  gut and tongue ~0.6× gut. Between sites this is site *or* lane, but the
+  within-site lanes agreeing points to the community, not the lane.
+- Not matched: total training reads (lane 4 at 1k = 3k reads, lane 3 = ~6k).
+  Lane 4 has less data and a slightly higher rate, so this does not explain
+  the result away.

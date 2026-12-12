@@ -10,6 +10,7 @@
 #   filter   per-sample filter-and-trim → OUT/filtered/<sample>.fastq.gz + .json
 #   learn    error models (all, per site, lanes 3–6) → OUT/models/<group>.json
 #   denoise  every sample under every model → OUT/dada/<model>/<sample>.json + failed.tsv
+#   depth    subsample lanes 1/4/6 to 1k/2k/4k reads per sample (lanes 3/5 to 1k), 5 seeds, refit
 #
 # Env: DADA2_RS (binary, default target/release/dada2-rs), JOBS (default 8),
 #      DATA (moving-pictures data dir).
@@ -63,6 +64,29 @@ denoise)
         "$B" dada $(samples | sed "s#.*#$OUT/filtered/&.fastq.gz#") \
             --error-model "$m" --threads "$JOBS" --output-dir "$OUT/dada/$name" \
             --failed-uniques "$OUT/dada/$name/failed.tsv"
+    done
+    ;;
+depth)
+    # Does depth per sample drive the fitted rate? Subsample each sample of a
+    # group to D reads (fewer → kept whole), 5 seeds, refit:
+    # OUT/depth/models/<group>_d<D>_s<seed>.json
+    here=$(cd "$(dirname "$0")" && pwd)
+    mkdir -p "$OUT/depth/models"
+    for g in L4 L6 L1 L3 L5; do
+        case $g in L3 | L5) depths="1000" ;; *) depths="1000 2000 4000" ;; esac
+        for d in $depths; do
+            for seed in 1 2 3 4 5; do
+                sub="$OUT/depth/fastq/${g}_d${d}_s${seed}"
+                mkdir -p "$sub"
+                for s in $(samples | grep "^${g}S"); do
+                    python3 -I "$here/subsample_fastq.py" --n "$d" --seed "$seed" \
+                        "$OUT/filtered/$s.fastq.gz" "$sub/$s.fastq.gz" &
+                done
+                wait
+                "$B" learn-errors "$sub"/*.fastq.gz --threads "$JOBS" \
+                    -o "$OUT/depth/models/${g}_d${d}_s${seed}.json"
+            done
+        done
     done
     ;;
 *)
