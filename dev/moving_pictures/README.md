@@ -16,6 +16,7 @@ the site or the lane. Lanes 3 vs 4 and 5 vs 6 compare lanes within one site.
 | `summarize_pilot.py` | Per sample, per model: failed reads (`--failed-uniques`) and ASVs; group-by-model matrices |
 | `subsample_fastq.py` | Seeded subsample of N reads from a FASTQ (fewer reads → copied whole) |
 | `model_rates.py` | learn-errors models vs a reference: transition-weighted rate ratio per quality band |
+| `sample_deviance.py` | Arm A: per-sample observed vs expected substitutions (O/E, by quality band) and multinomial deviance from `dada --aux-outputs` |
 | `demux_emp_single.py` | Split the EMP sequence + barcode FASTQs into per-sample FASTQs by exact barcode match; `--lane-from-id` drops reads whose header lane differs from the sample's `L<n>` |
 
 ## Demultiplexing
@@ -87,3 +88,44 @@ lane 5 samples 1,793–2,539. Q35–40 rate vs the `all` model, median over seed
 - Not matched: total training reads (lane 4 at 1k = 3k reads, lane 3 = ~6k).
   Lane 4 has less data and a slightly higher rate, so this does not explain
   the result away.
+
+### Per-sample fit (arm A)
+
+The `aux` step runs `dada --aux-outputs` one sample at a time, and
+`sample_deviance.py` compares each sample's transition counts with the model.
+O/E is observed / expected substitutions: below 1 means the model predicts more
+errors than the sample shows.
+
+The statistic is checked two ways. With `OMEGA_C=0` the per-sample counts sum
+to the `all` model's `trans` exactly, and pooled O/E is 1.05, the LOESS
+residual. And every model scores near 1 on its own training group (gut 1.09,
+left palm 1.05, lane 3 1.03, lane 6 1.05) but far from 1 on others.
+
+**learn-errors fits with OMEGA_C = 0** (as R's `learnErrors` does), so the fit
+counts reads that `dada` (OMEGA_C 1e-40) then leaves uncorrected. Here those
+reads are ~2% of reads but carry 60.7k of the fit's 173.8k substitutions
+(35%). Per sample, the share of substitutions in failed reads runs 0.08–0.65.
+
+Pooled O/E per group under the shared `all` model [per-sample range]:
+
+| Group | OMEGA_C = 0 (as fitted) | OMEGA_C = 1e-40 (reads dada keeps) |
+| --- | --- | --- |
+| gut, lane 1 | 0.77 [0.55–1.04] | 0.67 [0.49–0.88] |
+| left palm, lane 2 | 1.61 [0.63–2.96] | 0.86 [0.50–1.56] |
+| right palm, lane 3 | 2.77 [0.86–4.94] | 1.25 [0.68–2.28] |
+| right palm, lane 4 | 1.14 [0.71–1.47] | 0.74 [0.55–0.91] |
+| tongue, lane 5 | 0.67 [0.56–0.78] | 0.48 [0.43–0.54] |
+| tongue, lane 6 | 0.51 [0.46–0.58] | 0.43 [0.42–0.45] |
+
+- The shared model fits no group: it sits between palm, which shows more
+  substitutions than predicted, and tongue and gut, which show fewer.
+- Per-sample O/E follows the failed-read fraction (Spearman 0.89) far more
+  than depth (−0.42). The palms' excess is mostly in reads dada will not
+  correct, likely real variants too shallow to become ASVs (#319). On the reads
+  dada keeps, the shared model overestimates errors for every group except
+  right palm lane 3, by up to 2.3× (tongue lane 6).
+- Circularity is small here. With the partition held fixed, gut under the
+  lane 3 model would sit at 0.77 / 3.16 ≈ 0.24; it is 0.28, so the inflated
+  model's extra merging hides ~15% of the misfit.
+- Despite these misfits, denoising outcomes hardly move between models (see
+  above): failed reads are flat and ASVs shift by ±7%.

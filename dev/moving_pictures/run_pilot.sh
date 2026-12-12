@@ -11,6 +11,7 @@
 #   learn    error models (all, per site, lanes 3–6) → OUT/models/<group>.json
 #   denoise  every sample under every model → OUT/dada/<model>/<sample>.json + failed.tsv
 #   depth    subsample lanes 1/4/6 to 1k/2k/4k reads per sample (lanes 3/5 to 1k), 5 seeds, refit
+#   aux      per-sample dada --aux-outputs (transition counts) under MODELS → OUT/aux/<model>/
 #
 # Env: DADA2_RS (binary, default target/release/dada2-rs), JOBS (default 8),
 #      DATA (moving-pictures data dir).
@@ -87,6 +88,22 @@ depth)
                     -o "$OUT/depth/models/${g}_d${d}_s${seed}.json"
             done
         done
+    done
+    ;;
+aux)
+    # Per-sample transition counts for arm A: dada one sample at a time with
+    # --aux-outputs (single input only) → OUT/aux/<model>/<sample>.json.
+    # MODELS (default "all") names models under OUT/models. OMEGA_C (default
+    # dada's 1e-40) = 0 reproduces learn-errors' fit, which counts every read
+    # (R learnErrors OMEGA_C = 0); output then goes to OUT/aux_oc0/.
+    oc=${OMEGA_C:-1e-40}
+    dir=aux
+    [ "$oc" = 0 ] && dir=aux_oc0
+    for name in ${MODELS:-all}; do
+        mkdir -p "$OUT/$dir/$name"
+        samples | xargs -P "$JOBS" -I{} "$B" dada "$OUT/filtered/{}.fastq.gz" \
+            --sample-name {} --error-model "$OUT/models/$name.json" --aux-outputs \
+            --omega-c "$oc" --compact -o "$OUT/$dir/$name/{}.json"
     done
     ;;
 *)
