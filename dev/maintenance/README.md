@@ -68,8 +68,12 @@ yanked but never replaced, so everything a user reads must be right before step
 
    ```sh
    gh release download vX.Y.Z -p 'dada2-rs-X.Y.Z.tar.gz.sha256' -O -
-   curl -s https://crates.io/api/v1/crates/dada2-rs/X.Y.Z | jq -r .version.checksum
+   curl -s -A dada2-rs-release-check \
+     https://crates.io/api/v1/crates/dada2-rs/X.Y.Z | jq -r .version.checksum
    ```
+
+   crates.io answers 403 with an empty body to curl's default User-Agent, so
+   pass `-A`.
 
    The crate records the commit it was packaged from, so publishing from any
    other commit makes the two differ. The Bioconda build still works then, but
