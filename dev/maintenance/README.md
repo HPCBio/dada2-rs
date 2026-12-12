@@ -23,22 +23,45 @@ yanked but never replaced, so everything a user reads must be right before step
    - set `version` in `Cargo.toml` from `X.Y.Z-dev` to `X.Y.Z`, set it in
      `CITATION.cff`, and refresh `Cargo.lock`
      (`cargo update -p dada2-rs --offline`);
-   - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`,
-     mark changes to results, flags or output **BREAKING**, and update the
-     compare links at the bottom.
+   - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`
+     and update the compare links at the bottom. Use the day you tag; move the
+     date if the PR waits.
+   - check that every PR merged since the last tag has an entry, or is
+     internal only (`dev/`, CI, tests, findings pages). 0.6.0's changelog was
+     missing two subcommands until this check. List the merges with
+     `git log --merges --oneline vA.B.C..HEAD`.
+   - mark **BREAKING**, with its kind, every change to results, output,
+     stderr, accepted input, flags or the library API, as in 0.5.0. R-parity
+     fixes count: they still change a user's results.
 2. **Docs review**, in the same PR:
    - `README.md` against `dada2-rs --help` (subcommands and groups), the
      changelog's headline items, and every relative link (pages under `docs/`
      move);
-   - `docs/index.md` and `docs/installation.md` for the same.
+   - `docs/index.md` and `docs/installation.md` for the same. Move the ghcr
+     Docker examples to `X.Y.Z`. The BioContainers section names no version:
+     a tag's build hash exists only after Bioconda builds the release, so the
+     docs look the newest tag up instead.
 3. **Dry run:** `just publish-crate --dry-run` packages and verifies with no
    warnings and leaves the working tree clean. Check the file count against the
-   last release; growth usually means a new directory needs an `exclude`.
+   last release; growth usually means a new directory needs an `exclude`:
+
+   ```sh
+   curl -sL https://static.crates.io/crates/dada2-rs/dada2-rs-A.B.C.crate \
+     | tar tz | grep -cv '/$'
+   ```
+
+   Compare it with the dry run's `Packaged N files`; new modules under `src/`
+   and `scripts/` are expected.
 4. **Tag:** after the PR merges and CI passes on the merge commit,
    `git tag -a vX.Y.Z <merge-sha> -m vX.Y.Z` and push it. The tag runs
    `release.yml` (binaries, and the source crate as `dada2-rs-X.Y.Z.tar.gz`)
    and `docker.yml` (images); confirm both pass and the GitHub Release has its
    tarballs. `release.yml` fails if the tag and `Cargo.toml` versions differ.
+   It fills the release body with GitHub's list of every merged PR; replace it
+   with a summary (`gh release edit vX.Y.Z --notes-file notes.md`): the
+   headline items grouped as New, R parity, Performance and Other, each
+   **BREAKING** item labelled, then links to `CHANGELOG.md` at the tag and to
+   the `compare/vA.B.C...vX.Y.Z` view.
 5. **Publish** from the tag: `git checkout vX.Y.Z`, then `just publish-crate`
    (needs `cargo login`). Check the crates.io page renders the README, and that
    crates.io serves the same file as the release asset:
@@ -51,7 +74,9 @@ yanked but never replaced, so everything a user reads must be right before step
    The crate records the commit it was packaged from, so publishing from any
    other commit makes the two differ. The Bioconda build still works then, but
    from a crate that is not the published one.
-6. **Bioconda:** review the bot's version-bump PR (see below).
+6. **Bioconda:** review the bot's version-bump PR (see below). Once it merges,
+   check that the lookup in `docs/installation.md` → BioContainers returns the
+   new `X.Y.Z--<hash>` tag.
 7. **Reopen:** add an empty `## [Unreleased]` section and its
    `compare/vX.Y.Z...HEAD` link to `CHANGELOG.md` on `main`, so new entries do
    not land in the released section (v0.2.0 was tagged without this). In the

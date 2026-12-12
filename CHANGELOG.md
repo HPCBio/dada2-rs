@@ -6,10 +6,31 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0, so
 minor versions may carry breaking changes).
 
 
-## [Unreleased]
+## [0.6.0] - 2026-12-11
 
 ### Added
 
+- `merge-sequence-tables` (#310, #311) ports R's `mergeSequenceTables`: the
+  exact-match union of two or more sequence tables, with `--repeats error|sum`,
+  `--try-rc` and `--order-by`. It warns when the inputs' modal ASV lengths
+  differ, a sign the runs were trimmed differently. Tables record which input
+  each sample came from in `sample_sources`. Matches DADA2 1.42.0 (R 4.6.2)
+  on the MiSeq, NovaSeq 16S and PacBio 95 benchmark tables. See
+  [`merge-sequence-tables`](docs/commands/merge-sequence-tables.md).
+- `collapse-no-mismatch` (#310) ports R's `collapseNoMismatch`, and with
+  `--flag-only` R's `isShiftDenovo`; `--report` writes one TSV row per
+  collapsed ASV. Output matches R on the same tables. Two exact shortcuts skip
+  alignments that cannot change the result (#392, #395): NovaSeq 16S took
+  79 s instead of 3,204 s, PacBio 95 45 s instead of 274 s. Deliberate
+  differences from R are listed on
+  [`collapse-no-mismatch`](docs/commands/collapse-no-mismatch.md).
+- Provenance from `dada` to the sequence table (#297). Dada output `params`
+  record the error model's identity (`error_model`, `errfun`, `err_md5`, and
+  `err_refit_md5` after a `dada-pseudo` re-fit) and `uniques_md5` over the
+  uniques `map` indexes. `make-sequence-table` writes `provenance` and
+  per-sample `sample_provenance`, and later table steps keep both.
+  `dada-pseudo` samples record `round1`. Additive: ASVs, counts and `map` are
+  unchanged. See [Tracing provenance](docs/provenance.md).
 - `assign-taxonomy` builds a sparse k-mer model when the dense table would
   exceed 2 GB (#427), storing only the words each taxonomy string contains.
   On 1,000 queries at 48 threads: SBDI GTDB rs232-2 21.2 → 1.9 GB and
@@ -48,6 +69,10 @@ minor versions may carry breaking changes).
 - `--metrics-json` records the process's placement (#362): allowed CPUs,
   allowed memory nodes and the dominant memory policy, under `placement`.
   Absent where `/proc` is not available.
+- `learn-errors` and `errors-from-sample` write `--metrics-json` and
+  `--metrics-attribution` like the `dada` commands (#338): one `runs[]` entry
+  per sample per pass, and a `learn` block with iterations, convergence and
+  per-pass times. The error model is unchanged.
 - `--error-model` is optional on `dada` and `dada-pooled` with
   `--birth-rule unoise` (Experimental; #349), which decides nothing from it.
   Without a model no λ is computed: the ASVs, abundances and `map` are
@@ -84,7 +109,6 @@ minor versions may carry breaking changes).
 - The `dada`, `dada-pooled` and `dada-pseudo` JSON `params` record the
   alignment model when it differs from R's: `end_model`, `align_backend` with
   `wfa_max_edits`, and `gap_open_p` (#313).
-
 - ASV lineage in the `dada`, `dada-pooled` and `dada-pseudo` JSON (#306): each
   ASV's `cluster` id, the cluster it split from (`birth_from`), and its nearest
   other ASV with substitutions and indel events (`nearest`, `nearest_hamming`,
@@ -112,6 +136,10 @@ minor versions may carry breaking changes).
   `--indel-opportunities` table. `learn-errors --indel-fit-cmd` (Experimental)
   hands the fit to a command, and `examples/external_indel_fit/indel_gam.R`
   fits penalised GAMs with mgcv.
+- `scripts/track_reads.py --derep` / `--derep-rev` (#104) add uniques,
+  singletons and their fractions per sample from `derep` JSONs. Every input is
+  now checked against its `dada2_rs_command` tag; a file given to the wrong
+  flag gave zeros or crashed.
 - Each GitHub Release carries the crates.io crate as `dada2-rs-X.Y.Z.tar.gz`
   (#330): the Needleman-Wunsch-only source, without the WFA git dependency
   that the tag's own source archive still has. Bioconda builds from it, so its
@@ -123,8 +151,11 @@ minor versions may carry breaking changes).
 - `assign-taxonomy` holds less beside its k-mer model: per-reference
   taxonomy strings and headers are dropped once each reference is indexed,
   and FASTA sequences are stored at their exact size, which also helps the
-  other commands that read FASTA. MIDORI2 CO1 sp peaks at 8.96 GB instead of
-  11.76 GB; output is unchanged.
+  other commands that read FASTA (#431). MIDORI2 CO1 sp peaks at 8.96 GB
+  instead of 11.76 GB; output is unchanged.
+- **BREAKING (output):** the `--failed-uniques` TSV opens with `# key: value`
+  provenance lines (#297). Read it with `comment="#"` (pandas) or
+  `comment.char = "#"` (R).
 - **BREAKING (stderr):** `--verbose` no longer switches on the
   per-comparison timers of `--metrics-attribution` (#236), so a verbose run is
   no longer slowed by measurement; pass `--metrics-attribution` for them. It
@@ -139,24 +170,23 @@ minor versions may carry breaking changes).
   (48 threads). The model table is built in parallel, and stored k-mer-major so
   each query k-mer adds to every genus at once. Output and peak memory are
   unchanged. See [Taxonomic assignment](docs/results.md#taxonomic-assignment).
-- The version string is now valid SemVer (#339). Build tags are build
-  metadata: one `+`, dot-separated, with the CPU target and profile labeled,
-  e.g. `+cpu-native.profile-release-native` (was `+native+release-native`) and
-  `+cpu-x86-64-v3` (was `+cpu=x86-64-v3`). The commit is `g`-prefixed, since an
-  all-digit SHA with a leading zero is invalid, and between releases the
-  version is the next one's pre-release, so `main` now reports
-  `0.6.0-dev.g<sha>` (was `0.5.0-<sha>`, which SemVer orders before 0.5.0).
-  Tagged releases carry the build tags too, so the release binaries report
-  `X.Y.Z+cpu-x86-64-v3.profile-release-native` (Linux x86-64) or
+- **BREAKING (output):** the version string is now valid SemVer (#339). Build
+  tags are build metadata: one `+`, dot-separated, with the CPU target and
+  profile labeled, e.g. `+cpu-native.profile-release-native` (was
+  `+native+release-native`) and `+cpu-x86-64-v3` (was `+cpu=x86-64-v3`). The
+  commit is `g`-prefixed, since an all-digit SHA with a leading zero is invalid,
+  and between releases the version is the next one's pre-release, so `main` now
+  reports `0.6.0-dev.g<sha>` (was `0.5.0-<sha>`, which SemVer orders before
+  0.5.0). Tagged releases carry the build tags too, so the release binaries
+  report `X.Y.Z+cpu-x86-64-v3.profile-release-native` (Linux x86-64) or
   `X.Y.Z+profile-release-native`.
 - `merge-pairs` re-dereplicates each sample on one thread and keeps only the
-  read → unique map (#380); `--threads` sets how many samples run in
-  parallel. The output is unchanged. At 48 threads, peak memory fell
-  10.9 → 0.3 GB on NovaSeq 16S, 6.5 → 0.16 GB on NovaSeq ITS2 and
-  2.7 → 0.08 GB on MiSeq SOP; wall time fell 60–93%. `--phred-offset` is
-  accepted but ignored, as merging never used quality scores. Library:
-  `merge_pairs::merge_sample` no longer takes a thread pool; new
-  `derep::dereplicate_map`.
+  read → unique map (#380); `--threads` sets how many samples run in parallel.
+  The output is unchanged. At 48 threads, peak memory fell 10.9 → 0.3 GB on
+  NovaSeq 16S, 6.5 → 0.16 GB on NovaSeq ITS2 and 2.7 → 0.08 GB on MiSeq SOP;
+  wall time fell 60–93%. `--phred-offset` is accepted but ignored, as merging
+  never used quality scores. **BREAKING (library):** `merge_pairs::merge_sample`
+  no longer takes a thread pool; new `derep::dereplicate_map`.
 - `remove-bimera-denovo` skips the alignments that cannot change a bimera
   call, for all three methods (#375). Each parent's left/right overlap is
   bounded from exact runs on the band's diagonals, and a call stops once it is
@@ -212,11 +242,11 @@ minor versions may carry breaking changes).
   there. PacBio 95 `dada-pooled` at 48 threads: align pass 68.5 → 57.4 s,
   wall −3.4%. Output is unchanged. In `--metrics-json`, `split.al2subs` now
   counts only pairs aligned one at a time.
-- `--birth-rule unoise` (Experimental; #323): an omitted `--min-abund` is now 8,
-  vsearch `--cluster_unoise`'s `--minsize` default, instead of 1 or the error
-  model's value. The UNOISE rule has no abundance test, so at 1 every unique no
-  centre absorbs became a centre. An explicit `--min-abund` still wins; other
-  modes keep R's default of 1.
+- **BREAKING (experimental results):** `--birth-rule unoise` (#323): an omitted
+  `--min-abund` is now 8, vsearch `--cluster_unoise`'s `--minsize` default,
+  instead of 1 or the error model's value. The UNOISE rule has no abundance
+  test, so at 1 every unique no centre absorbs became a centre. An explicit
+  `--min-abund` still wins; other modes keep R's default of 1.
 - Gzip output uses flate2's zlib-rs backend and level 5 instead of
   miniz_oxide at level 6 (#331): about 2× faster `derep` to `.json.gz` on a
   NovaSeq sample, files 1–6% larger, faster gzip reads. Decompressed content is
@@ -226,6 +256,17 @@ minor versions may carry breaking changes).
   it (#336). Portable builds (`cargo install`, Bioconda) no longer run them at
   SSE2 width. Output is unchanged. `DADA2RS_SIMD=baseline` forces the baseline
   build; the choice is reported as the `simd` tuning gate.
+- Alignments of sequences over 3,500 bp, which take the scalar NW kernel, are
+  about 7× faster (#21: #412, #413, #414). The kernels store only the band and
+  fill it one anti-diagonal at a time, so the cells vectorize. On a 25k-read
+  ~4.4 kb rrn sample the pipeline took 36 s instead of 938 s. Output is
+  unchanged. See [Long amplicons](docs/findings/long-amplicons.md).
+- FASTQ dereplication holds each sequence once and sums quality as integers
+  (#334). On ~4.4 kb PacBio reads at 32 threads, `derep` peak memory fell
+  31.3 → 6.7 GB and `learn-errors` 29.1 → 8.1 GB; short reads dereplicate
+  about 20% faster. Output is byte-identical.
+- Docker `:latest` (and `:latest-opt`) now point at the newest release, not
+  `main`; `:main` follows the branch (#335).
 - The `release` profile now uses thin LTO and one codegen unit, as
   `release-native` did (#336). The single-pair NW kernel ran 1.2–1.65× slower
   without them, on x86-64 and aarch64 alike: much of the gap between `release`
@@ -234,14 +275,19 @@ minor versions may carry breaking changes).
 
 ### Fixed
 
-- Error models use R's arithmetic for the diagonal, `1 - ((a + b) + c)`, and
-  `binned-qual` interpolates as R's `seq()` does (#120). Rounding differences
-  of about 1e-16 had moved 16 reads between two ASVs on a pooled NovaSeq run
-  whose error model had not converged. Given the same transition counts,
-  `noqual` and `binned-qual` now match R bit for bit, except for occasional
-  diagonal cells on x86, where R sums in 80-bit precision. `binned-qual` on
-  NovaSeq 16S and `noqual` on MiSeq now give tables identical to R. `loess`
-  diagonals move by at most 1.1e-16, and MiSeq SOP tables are unchanged.
+- **BREAKING (input):** `make-sequence-table` now stops if a sample name appears
+  in more than one input (#436), including names set with `--sample-names`. The
+  error lists the repeated names and points to `merge-sequence-tables`. Inputs
+  with unique names produce the same output as before.
+- **BREAKING (results):** error models use R's arithmetic for the diagonal, `1 -
+  ((a + b) + c)`, and `binned-qual` interpolates as R's `seq()` does (#120).
+  Rounding differences of about 1e-16 had moved 16 reads between two ASVs on a
+  pooled NovaSeq run whose error model had not converged. Given the same
+  transition counts, `noqual` and `binned-qual` now match R bit for bit, except
+  for occasional diagonal cells on x86, where R sums in 80-bit precision.
+  `binned-qual` on NovaSeq 16S and `noqual` on MiSeq now give tables identical
+  to R. `loess` diagonals move by at most 1.1e-16, and MiSeq SOP tables are
+  unchanged.
 - `dev/analyze_thread_sweep.py` reads each run's `--metrics-json`
   (`dada.<READ>.metrics.json` beside the log) for the phase times, `busy`, map
   efficiency and screen/align split (#425). Since #162 it had parsed stderr
@@ -250,25 +296,26 @@ minor versions may carry breaking changes).
   `--metrics-attribution` runs, whose timers slow the map. The split comes from
   any run at `--ref-threads` that carries it. Archived pre-#162 logs still
   parse.
-- `assign-taxonomy` and `assign-species` uppercase query and reference
-  sequences as they read them, as R does (#400). Lowercase or soft-masked
-  input lost every k-mer and match it held: with a lowercased training set,
-  285 of 300 test assignments changed. Uppercase input is unaffected, which
-  includes SILVA's DADA2 files. `assign-taxonomy` now reports query sequences
-  in uppercase; `assign-species` still echoes them as given, like R.
-- `assign-species` applies R's `addSpecies` genus check in full (#391). It
-  kept a species when the matching references carried more than one genus
-  name, and its `matchGenera` read the split-genus forms the wrong way round
-  (`Escherichia` matched `Escherichia/Shigella`; R does not). Species the check
-  removes are counted by reason in a stderr warning. On the #186 data the
-  species calls now match R's on MiSeq and NovaSeq 16S.
-- `merge-pairs` takes the base at an accepted overlap mismatch from the read
-  whose ASV has more `n0`, as R's `mergePairs` does; it always took the forward
-  base (#274). Affects only `--max-mismatch` above 0: on NovaSeq 16S at 1,
-  2.4% of merged read pairs change sequence. `dada`, `dada-pooled` and
-  `dada-pseudo` write `n0` on every ASV (pooled: the pool's value, as R), and
-  each merged record reports `prefer`. Dada JSONs without `n0` keep the forward
-  base and warn.
+- **BREAKING (results, output):** `assign-taxonomy` and `assign-species`
+  uppercase query and reference sequences as they read them, as R does (#400).
+  Lowercase or soft-masked input lost every k-mer and match it held: with a
+  lowercased training set, 285 of 300 test assignments changed. Uppercase input
+  is unaffected, which includes SILVA's DADA2 files. `assign-taxonomy` now
+  reports query sequences in uppercase; `assign-species` still echoes them as
+  given, like R.
+- **BREAKING (results):** `assign-species` applies R's `addSpecies` genus check
+  in full (#391). It kept a species when the matching references carried more
+  than one genus name, and its `matchGenera` read the split-genus forms the
+  wrong way round (`Escherichia` matched `Escherichia/Shigella`; R does not).
+  Species the check removes are counted by reason in a stderr warning. On
+  the #186 data the species calls now match R's on MiSeq and NovaSeq 16S.
+- **BREAKING (results, `--max-mismatch` > 0):** `merge-pairs` takes the base at
+  an accepted overlap mismatch from the read whose ASV has more `n0`, as R's
+  `mergePairs` does; it always took the forward base (#274). Affects only
+  `--max-mismatch` above 0: on NovaSeq 16S at 1, 2.4% of merged read pairs
+  change sequence. `dada`, `dada-pooled` and `dada-pseudo` write `n0` on every
+  ASV (pooled: the pool's value, as R), and each merged record reports `prefer`.
+  Dada JSONs without `n0` keep the forward base and warn.
 - `--metrics-json` now breaks down the compare phase under
   `--birth-rule unoise` (#328). It was reported only as a total, all of it
   `unattributed`, with no screen/alignment split and no aligned count.
@@ -677,7 +724,8 @@ output are marked **BREAKING** below.
   `remove-bimera-denovo`, `assign-taxonomy` / `assign-species`, sequence-table
   helpers).
 
-[Unreleased]: https://github.com/HPCBio/dada2-rs/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/HPCBio/dada2-rs/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/HPCBio/dada2-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/HPCBio/dada2-rs/compare/v0.2.0...v0.5.0
 [0.2.0]: https://github.com/HPCBio/dada2-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/HPCBio/dada2-rs/releases/tag/v0.1.0

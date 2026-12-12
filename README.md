@@ -20,8 +20,9 @@ Rust ports of:
   | Merging | `mergePairs` | `merge-pairs` |
   | Chimera removal | `removeBimeraDenovo` | `remove-bimera-denovo` |
   | RDP taxonomic classifier | `assignTaxonomy` + `assignSpecies` | `assign-taxonomy` + `assign-species` |
-  | Merging sequence tables | `mergeSequenceTables` | `make-sequence-table` (accepts multiple inputs) |
-  | Making sequence tables from multiple inputs | `makeSequenceTable` | `make-sequence-table` |
+  | Making sequence tables | `makeSequenceTable` | `make-sequence-table` |
+  | Merging sequence tables from separate runs | `mergeSequenceTables` | `merge-sequence-tables` |
+  | Collapsing length/shift variants | `collapseNoMismatch` | `collapse-no-mismatch` |
 
 Denoising reproduces R DADA2's ASV tables cell for cell on the CI concordance
 fixtures; see [benchmarking](docs/benchmarking.md) and the
@@ -82,8 +83,8 @@ Grouped as in `dada2-rs --help`; each subcommand has a page under
 
 | Group | Subcommands |
 |---|---|
-| Workflow | `remove-primers`, `filter-and-trim`, `derep`, `learn-errors`, `dada`, `dada-pooled`, `dada-pseudo`, `merge-pairs`, `make-sequence-table`, `remove-bimera-denovo`, `assign-taxonomy`, `assign-species` |
-| Quality control | `summary`, `summary-merge` |
+| Workflow | `remove-primers`, `filter-and-trim`, `derep`, `learn-errors`, `dada`, `dada-pooled`, `dada-pseudo`, `merge-pairs`, `make-sequence-table`, `merge-sequence-tables`, `collapse-no-mismatch`, `remove-bimera-denovo`, `assign-taxonomy`, `assign-species` |
+| Quality control | `summary`, `summary-merge`, `primer-summary` |
 | Export | `seq-table-to-tsv`, `seq-table-to-fasta`, `tax-to-tsv` |
 | Diagnostics | `sample`, `errors-from-sample`, `chimera-diagnostics`, `kdist-calibrate`, `reference-eval` |
 

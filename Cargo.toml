@@ -1,6 +1,6 @@
 [package]
 name = "dada2-rs"
-version = "0.6.0-dev"
+version = "0.6.0"
 edition = "2024"
 # Raised from 1.87 to 1.91 by the experimental WFA backend (wfa2lib-rs MSRV).
 # Revisit if the WFA backend is dropped.
