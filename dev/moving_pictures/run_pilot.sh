@@ -14,7 +14,9 @@
 #   aux      per-sample dada --aux-outputs (transition counts) under MODELS → OUT/aux/<model>/
 #
 # Env: DADA2_RS (binary, default target/release/dada2-rs), JOBS (default 8),
-#      DATA (moving-pictures data dir).
+#      DATA (moving-pictures data dir), LEARN_OMEGA_C (learn/depth: learn-errors
+#      --omega-c, default 0 as R; any other value suffixes model names with
+#      _oc<value>, #440).
 set -euo pipefail
 
 DATA=${DATA:-$HOME/projects/hpcbio/dada2-rs-data/moving-pictures}
@@ -22,6 +24,9 @@ OUT=${2:-$DATA/pilot}
 B=${DADA2_RS:-target/release/dada2-rs}
 JOBS=${JOBS:-8}
 step=${1:?step required}
+LOC=${LEARN_OMEGA_C:-0}
+sfx=""
+[ "$LOC" = 0 ] || sfx="_oc$LOC"
 
 samples() { tail -n +3 "$DATA/sample-metadata.tsv" | cut -f1; }
 
@@ -43,7 +48,7 @@ learn)
         files=$(tail -n +3 "$DATA/sample-metadata.tsv" |
             awk -F'\t' -v d="$OUT/filtered" "$cond {print d \"/\" \$1 \".fastq.gz\"}")
         # shellcheck disable=SC2086
-        "$B" learn-errors $files --threads "$JOBS" -o "$OUT/models/$g.json"
+        "$B" learn-errors $files --omega-c "$LOC" --threads "$JOBS" -o "$OUT/models/$g$sfx.json"
     done <<'EOF'
 all|1
 site_gut|$3 == "gut"
@@ -84,8 +89,8 @@ depth)
                         "$OUT/filtered/$s.fastq.gz" "$sub/$s.fastq.gz" &
                 done
                 wait
-                "$B" learn-errors "$sub"/*.fastq.gz --threads "$JOBS" \
-                    -o "$OUT/depth/models/${g}_d${d}_s${seed}.json"
+                "$B" learn-errors "$sub"/*.fastq.gz --omega-c "$LOC" --threads "$JOBS" \
+                    -o "$OUT/depth/models/${g}_d${d}_s${seed}$sfx.json"
             done
         done
     done

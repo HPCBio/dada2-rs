@@ -33,7 +33,8 @@ reused across lanes in the full study), and 38,703 have no exact barcode match.
 
 ## Pilot runs
 
-`run_pilot.sh <step>` writes under `$DATA/pilot/`. Filtering (`filter`) copies
+`run_pilot.sh <step>` writes under `$DATA/pilot/`. `LEARN_OMEGA_C=1e-40` makes
+`learn` and `depth` fit at dada's OMEGA_C, suffixing model names `_oc1e-40` (#440). Filtering (`filter`) copies
 the tutorial's q2-dada2 settings: 120 nt, trunc-q 2, max-ee 2, max-n 0. GAIIx
 B-tails (Q2 to the end of the read) start before base 120 in 38% of reads, so
 62% of reads survive overall. Survival differs by group: gut 0.78, tongue
@@ -129,3 +130,30 @@ Pooled O/E per group under the shared `all` model [per-sample range]:
   model's extra merging hides ~15% of the misfit.
 - Despite these misfits, denoising outcomes hardly move between models (see
   above): failed reads are flat and ASVs shift by ±7%.
+
+### Fitting at dada's OMEGA_C (#440)
+
+`LEARN_OMEGA_C=1e-40` leaves the reads dada will not correct out of the fit.
+Q35–40 rate against the default `all` model, default → 1e-40. Depth columns
+are medians over 5 seeds:
+
+| Group | 1k/sample | 2k | 4k | full |
+| --- | --- | --- | --- | --- |
+| gut, lane 1 | 1.62 → 1.03 | 1.12 → 0.77 | 0.78 → 0.56 | 0.55 → 0.43 |
+| right palm, lane 3 | 3.53 → 1.24 | — | — | 3.16 → 1.17 |
+| right palm, lane 4 | 3.92 → 1.43 | 2.89 → 1.14 | 1.99 → 0.91 | 1.21 → 0.66 |
+| tongue, lane 5 | 0.92 → 0.48 | — | — | 0.67 → 0.41 |
+| tongue, lane 6 | 1.07 → 0.58 | 0.75 → 0.49 | 0.58 → 0.42 | 0.48 → 0.36 |
+
+- Every fit converges in 5–6 iterations (128 of 128 converged), so the
+  feedback the issue worried about does not appear here.
+- The shared model's rate drops to 0.55×. The spread across the nine models
+  narrows from 6.6× to 3.3×, and the lane 3 vs lane 4 gap from 2.6× to 1.8×.
+- Depth still matters but less: lane 4 falls 3.2× from 1k to full by default,
+  2.2× at 1e-40. At 1k per sample right palm is 2.4× gut by default, 1.4× at
+  1e-40.
+- Denoising barely moves. Failed reads are unchanged, and ASVs per sample rise
+  1–3%. Shared model, default vs 1e-40: 96–99% of ASVs found by both, and
+  ≥99.4% of reads in shared ASVs. That is the same size of change as swapping
+  in the gut-only model (95.6–98.7%), and half that of the lane 3 model
+  (93–94%).
