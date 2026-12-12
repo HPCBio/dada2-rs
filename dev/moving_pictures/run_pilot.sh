@@ -8,6 +8,8 @@
 #
 # Usage: run_pilot.sh <step> [OUT]
 #   filter   per-sample filter-and-trim → OUT/filtered/<sample>.fastq.gz + .json
+#   learn    error models (all, per site, lanes 3–6) → OUT/models/<group>.json
+#   denoise  every sample under every model → OUT/dada/<model>/<sample>.json + failed.tsv
 #
 # Env: DADA2_RS (binary, default target/release/dada2-rs), JOBS (default 8),
 #      DATA (moving-pictures data dir).
@@ -28,6 +30,40 @@ filter)
         --fwd "$DATA/demux/{}.fastq.gz" --sample-name {} \
         --trunc-len 120 --trunc-q 2 --max-ee 2 --max-n 0 \
         --filt "$OUT/filtered/{}.fastq.gz" -o "$OUT/filtered/{}.json"
+    ;;
+learn)
+    # One model per training group: all samples, each body site, and each lane of
+    # the two sites that span two lanes (right palm 3/4, tongue 5/6).
+    mkdir -p "$OUT/models"
+    # name|awk condition on metadata columns ($1 sample-id, $3 body-site).
+    # (macOS bash 3.2: no associative arrays.)
+    while IFS='|' read -r g cond; do
+        files=$(tail -n +3 "$DATA/sample-metadata.tsv" |
+            awk -F'\t' -v d="$OUT/filtered" "$cond {print d \"/\" \$1 \".fastq.gz\"}")
+        # shellcheck disable=SC2086
+        "$B" learn-errors $files --threads "$JOBS" -o "$OUT/models/$g.json"
+    done <<'EOF'
+all|1
+site_gut|$3 == "gut"
+site_left_palm|$3 == "left palm"
+site_right_palm|$3 == "right palm"
+site_tongue|$3 == "tongue"
+lane_3|$1 ~ /^L3S/
+lane_4|$1 ~ /^L4S/
+lane_5|$1 ~ /^L5S/
+lane_6|$1 ~ /^L6S/
+EOF
+    ;;
+denoise)
+    # Every sample under every model: OUT/dada/<model>/<sample>.json + failed.tsv
+    for m in "$OUT"/models/*.json; do
+        name=$(basename "$m" .json)
+        mkdir -p "$OUT/dada/$name"
+        # shellcheck disable=SC2046
+        "$B" dada $(samples | sed "s#.*#$OUT/filtered/&.fastq.gz#") \
+            --error-model "$m" --threads "$JOBS" --output-dir "$OUT/dada/$name" \
+            --failed-uniques "$OUT/dada/$name/failed.tsv"
+    done
     ;;
 *)
     echo "unknown step: $step" >&2

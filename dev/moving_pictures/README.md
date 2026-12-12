@@ -13,6 +13,7 @@ the site or the lane. Lanes 3 vs 4 and 5 vs 6 compare lanes within one site.
 | Path | Purpose |
 | --- | --- |
 | `run_pilot.sh` | Pilot steps for #105 (filter, then error models), one per subcommand |
+| `summarize_pilot.py` | Per sample, per model: failed reads (`--failed-uniques`) and ASVs; group-by-model matrices |
 | `demux_emp_single.py` | Split the EMP sequence + barcode FASTQs into per-sample FASTQs by exact barcode match; `--lane-from-id` drops reads whose header lane differs from the sample's `L<n>` |
 
 ## Demultiplexing
@@ -35,3 +36,25 @@ B-tails (Q2 to the end of the read) start before base 120 in 38% of reads, so
 62% of reads survive overall. Survival differs by group: gut 0.78, tongue
 0.68–0.71, right palm 0.55–0.58, left palm 0.44. Each pair of lanes from one site
 agrees to within 0.03.
+
+`learn` fits nine models: all samples, each site, and lanes 3–6 alone. `denoise`
+runs every sample under every model with `--failed-uniques`. Results from
+2026-12-12, error rates as a read-weighted geometric mean against the `all`
+model at Q35–40, where most bases sit:
+
+| Training set | Q35–40 rate vs `all` | Effect on ASVs per sample |
+| --- | --- | --- |
+| gut, tongue, lanes 5/6 | 0.48–0.67× | most ASVs |
+| lane 4 (right palm, deep) | 1.21× | close to `all` |
+| left palm, right palm | 1.60–1.90× | fewer |
+| lane 3 (right palm, ~2k reads/sample) | 3.16× | fewest: right palm L4 168 vs 179 under `all` |
+
+- The failed-read fraction depends on the sample group (0.5% gut and tongue,
+  7% right palm lane 3) and hardly on the model. Within a group it moves by at
+  most 0.5 points, and the higher-rate models fail slightly *fewer* reads.
+- A sample's own-site model is not better than the others: no diagonal appears.
+  The training set changes every group the same way (more or fewer ASVs).
+- Lanes 3 and 4 hold one site but differ 2.6× in rate. Lane 3 is shallow, so
+  this fits lumped variants inflating the fit on shallow, diverse samples
+  (#319) better than a lane effect. Subsampling lane 4 to lane 3's depth and
+  refitting would test that.
