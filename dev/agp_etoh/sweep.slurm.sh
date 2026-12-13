@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH -p hpcbioamd
 #SBATCH -N 1
-#SBATCH -n 16
+#SBATCH -n 24
 #SBATCH --mem=32g
 #SBATCH -t 04:00:00
 #SBATCH -J agp-omegac-228
