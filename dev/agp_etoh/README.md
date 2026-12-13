@@ -46,3 +46,61 @@ Models (`run_agp.sh`), each fitted at OMEGA_C 0 and 1e-40 (#440):
 The training samples are recorded in `models/<model>.log` (`--verbose` lists
 every file loaded). Truth: the 9 V4 alleles cut from the ZymoBIOMICS genomes
 (`dev/truth/insilico_pcr.py`, 515F/806R), all distinct at 150 nt.
+
+## Results (job 49917, 2026-12-13)
+
+All 286 samples passed filtering. `run_default` trained on 59 of 286 samples:
+in name order those are the 38 blanks, then subjects S1 and S10. Outputs:
+cluster `results/2026-12-13-agp-etoh-105/out`, local copy
+`dada2-rs-data/PRJEB42056/agp_out` without the filtered FASTQ.
+
+**The training set barely matters on this run.** At OMEGA_C 0, Q35–40 rates
+against `run_all` span 0.95–1.38×; skin-trained models are highest (skin is the
+shallowest site). Swapping the shared model for any site's frozen-arm model, or
+for the 59-sample default, moves each group's failed fraction by ≤0.001 and its
+ASVs by ≤2%. Every deep mock recovers all 9 alleles under every model.
+
+**Per-sample fit (arm A).** At OMEGA_C 0 the per-sample counts sum to
+`run_all`'s `trans` exactly. Own-site frozen models score ≈1 on their own group
+(feces 1.07, saliva 1.11, hand 1.03). Pooled O/E under `run_all`: saliva
+1.03–1.05, feces 1.08–1.13, hand 1.19–1.29, forehead 1.30–1.44. Per-sample O/E
+follows the failed-read fraction (Spearman 0.93, n = 240 host samples), not
+depth (−0.35).
+
+**OMEGA_C 1e-40 (#440) is the largest effect.** Reads dada leaves uncorrected
+carry ~57% of the fitted substitutions (1.04% → 0.45% per base), and Q35–40
+rates fall to 0.13–0.26×. Host ASVs rise 2–8% (feces and saliva +5–8%), with
+92.5–98% of ASVs shared. In the deep mocks:
+
+| Mock | Reads in TP ASVs, OMEGA_C 0 → 1e-40 | Reads in ASVs 1–3 edits from truth |
+| --- | --- | --- |
+| Zymo.1 | 88.2% → 96.4% | 9.6% → 1.3% |
+| Zymo.2 | 90.6% → 96.3% | 6.9% → 0.8% |
+| Zymo.3 | 81.2% → 86.1% | 5.7% → 0.8% |
+
+ASVs more than 3 edits from truth barely change (23→24, 29→33, 44→45; about
+half are also host ASVs, i.e. cross-talk or contamination).
+
+The near ASVs at OMEGA_C 0 are systematic sequencing errors. In all three deep
+mocks, 20–28% of Lactobacillus reads carry C→T at position 60, and Bacillus
+reads carry T→G at position 100, called at Q14–16 (the true base averages
+Q22–24). No host sample has either variant. The two fits give similar rates at
+Q14–16, but the OMEGA_C 0 fit's inflated high-quality rates halve the
+probability of every other base matching. That halves λ for a one-error read,
+so 255–292 copies look too many to be errors:
+
+| Variant | Fit | λ | E | log10 p | Outcome (matches dada) |
+| --- | --- | --- | --- | --- | --- |
+| Lactobacillus pos 60 | OMEGA_C 0 | 0.0166 | 51 | −90.8 | born as ASV |
+| Lactobacillus pos 60 | 1e-40 | 0.0331 | 102 | −36.4 | absorbed |
+| Bacillus pos 100 | OMEGA_C 0 | 0.0359 | 96 | −57.4 | born as ASV |
+| Bacillus pos 100 | 1e-40 | 0.0734 | 196 | −9.9 | absorbed |
+
+(λ from each read's mean quality per position; E uses the reads within 3 edits
+of the allele; OMEGA_A 1e-40.)
+
+Zymo.4–7 (0.1–0.9k reads) lose alleles with depth (8, 7, 2, 1 of 9). Zymo.8
+(1,014 reads) matches none: a failed or mislabelled well.
+
+Open: are the extra host ASVs at 1e-40 real? The mocks only show that the
+near-truth false positives fall and the distant ones barely move.
