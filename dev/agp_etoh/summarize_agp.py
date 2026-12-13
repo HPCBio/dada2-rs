@@ -9,7 +9,8 @@ Outputs:
   --tsv      long table: sample, kind, site, preservation, collection, subject,
              plate, model, trained, reads, failed, frac_failed, asvs
   --mocks    long table: sample, model, reads, asvs, tp, near, fp, recall,
-             precision (reference-eval summaries)
+             precision (reference-eval summaries), and the fraction of ASV reads
+             in TP, near and FP ASVs
   stdout     group x model matrices (failed fraction, mean ASVs per sample) for
              --models, plus each model's training-set size; with --pair A B,
              ASV-set agreement per group; mock scores for --models
@@ -143,9 +144,15 @@ def main():
                 continue
             with open(path) as fh:
                 e = json.load(fh)
+            cls = collections.Counter()
+            with open(os.path.join(out, "eval", m, f"{s}.per_asv.tsv")) as fh:
+                for r in csv.DictReader(fh, delimiter="\t"):
+                    cls[r["class"]] += int(r["abundance"])
+            tot = sum(cls.values()) or 1
             mrows.append(dict(sample=s, model=m, reads=reads[s], asvs=e["n_asvs"], tp=e["tp"],
                               near=e["near"], fp=e["fp"], recall=e["recall"],
-                              precision=e["precision"]))
+                              precision=e["precision"], frac_tp_reads=cls["TP"] / tot,
+                              frac_near_reads=cls["near"] / tot, frac_fp_reads=cls["FP"] / tot))
     if args.mocks and mrows:
         cols = list(mrows[0].keys())
         with open(args.mocks, "w") as fh:
@@ -162,6 +169,14 @@ def main():
             for m in shown:
                 r = by.get((s, m))
                 cells.append(f"{r['tp']}/{r['near']}/{r['fp']}" if r else "-")
+            print(f"{s:10}{reads[s]:>7}" + "".join(f"{c:>{w}}" for c in cells))
+        print("\nmocks: % of ASV reads in TP / near (1-3 edits) / FP ASVs")
+        for s in mocks:
+            cells = []
+            for m in shown:
+                r = by.get((s, m))
+                cells.append(f"{100 * r['frac_tp_reads']:.1f}/{100 * r['frac_near_reads']:.1f}/"
+                             f"{100 * r['frac_fp_reads']:.1f}" if r else "-")
             print(f"{s:10}{reads[s]:>7}" + "".join(f"{c:>{w}}" for c in cells))
 
 

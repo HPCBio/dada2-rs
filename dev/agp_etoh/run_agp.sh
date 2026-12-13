@@ -17,10 +17,16 @@
 #   aux      per-sample dada --aux-outputs --omega-c 0 under AUX_MODELS
 #            → OUT/aux/<model>/<sample>.json (arm A transition counts)
 #   eval     reference-eval of each mock under every model → OUT/eval/<model>/
+#   converge run_all refit with --max-consist 1..7 at CONV_OMEGA_C values
+#            → OUT/converge/run_all_oc<value>_k<k>.json (trans after k iterations)
+#   trace    per-sample dada --cluster-trace under TRACE_MODEL (members carry
+#            λ, E and p) → OUT/trace/<sample>.json.gz (#228 saturation buckets)
 #
 # Env: DADA2_RS (binary), DATA (holds SraRunTable.csv, fastq/<run>.fastq.gz),
 #      TRUTH (Zymo V4 FASTA, full length), OUT, JOBS (default 8),
-#      LEARN_OMEGA_C (default "0 1e-40"), AUX_MODELS (default below).
+#      LEARN_OMEGA_C (default "0 1e-40"), AUX_MODELS (default below),
+#      MODELS_ONLY (regex: learn only models whose name matches),
+#      CONV_OMEGA_C (default "0 1e-40 1e-10"), TRACE_MODEL (default run_all_oc0).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -83,6 +89,7 @@ EOF
     learn)
         mkdir -p "$OUT/models"
         while IFS='|' read -r name nb cond; do
+            [[ $name =~ ${MODELS_ONLY:-.} ]] || continue
             files=$(awk -F'\t' -v d="$OUT/filtered" 'NR == FNR {k[$1]; next}
                 FNR > 1 && ($1 in k) && ('"$cond"') {print d "/" $1 ".fastq.gz"}' \
                 "$OUT/kept.txt" "$S")
@@ -121,6 +128,26 @@ EOF
                     --per-asv "$OUT/eval/$m/$s.per_asv.tsv"
             done
         done
+        ;;
+    converge)
+        mkdir -p "$OUT/converge"
+        # shellcheck disable=SC2046
+        files=$(kept | sed "s#.*#$OUT/filtered/&.fastq.gz#")
+        for oc in ${CONV_OMEGA_C:-0 1e-40 1e-10}; do
+            for k in 1 2 3 4 5 6 7; do
+                # shellcheck disable=SC2086
+                "$B" learn-errors $files --nbases 1000000000000 --omega-c "$oc" \
+                    --max-consist "$k" --threads "$JOBS" \
+                    -o "$OUT/converge/run_all_oc${oc}_k$k.json" 2> /dev/null
+            done
+        done
+        ;;
+    trace)
+        mkdir -p "$OUT/trace"
+        tm=${TRACE_MODEL:-run_all_oc0}
+        kept | xargs -P "$JOBS" -I{} sh -c '"$0" dada "$1/filtered/{}.fastq.gz" --sample-name {} \
+            --error-model "$1/models/$2.json" --cluster-trace "$1/trace/{}.json" \
+            -o /dev/null && gzip -f "$1/trace/{}.json"' "$B" "$OUT" "$tm"
         ;;
     *)
         echo "unknown step: $step" >&2
