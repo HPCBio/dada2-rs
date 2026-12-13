@@ -23,6 +23,7 @@ so calc_pA underflow to 0 is still ranked; centers are always attributed):
   allele reads: attributed to their own allele's cluster | attributed to
                 another truth cluster | in a cluster whose center is not a
                 truth allele (an ASV-level miss, independent of T) | unattributed
+  (T > 1 is "no correction": only centers are attributed)
   other labels: attributed to a truth cluster (false acceptance: inflates a
                 true ASV's abundance) | attributed elsewhere | unattributed
 
@@ -50,7 +51,7 @@ import math
 import os
 import subprocess
 
-THRESHOLDS = [0.0, 1e-200, 1e-100, 1e-80, 1e-60, 1e-40, 1e-20, 1e-10, 1e-5, 1e-2]
+THRESHOLDS = [0.0, 1e-200, 1e-100, 1e-80, 1e-60, 1e-40, 1e-20, 1e-10, 1e-5, 1e-2, 1.5]
 
 
 def read_fasta(path):
