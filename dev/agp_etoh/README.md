@@ -30,6 +30,7 @@ Q30. The read headers carry no flowcell; "one run" rests on the Qiita `runid`.
 | `agp.slurm.sh` | Cluster job: build, then every step |
 | `sweep.slurm.sh` | #228/#440 job: `run_all` at learn-time OMEGA_C 0…1e-10, convergence ladder, traces, summaries |
 | `saturation_buckets.py` | Substitutions by correction-p bucket (≥1e-40, below, underflow) from cluster traces |
+| `label.slurm.sh` | #228 job: label_reads.py on Zymo.1–3 under the OMEGA_C 0 and 1e-40 fits (after the sweep) |
 | `label_reads.py` | #228 read-level instrument: label mock uniques (allele / chimera / foreign / other), score every OMEGA_C threshold from one cluster trace, calibration of allele copies' p |
 | `summarize_agp.py` | Per sample × model: failed reads, ASVs, training membership; group matrices; ASV-set agreement; mock tp/near/fp |
 
