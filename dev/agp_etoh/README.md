@@ -28,6 +28,10 @@ Q30. The read headers carry no flowcell; "one run" rests on the Qiita `runid`.
 | `make_samples.py` | SRA run table → `samples.tsv` (kind, site, preservation, collection, subject, plate) |
 | `run_agp.sh` | Steps: setup, filter (150 nt, max-ee 2), learn, denoise, aux, eval |
 | `agp.slurm.sh` | Cluster job: build, then every step |
+| `summarize_agp.py` | Per sample × model: failed reads, ASVs, training membership; group matrices; ASV-set agreement; mock tp/near/fp |
+
+Arm A uses `dev/moving_pictures/sample_deviance.py --id-col sample --group-col site`
+and rates `dev/moving_pictures/model_rates.py`.
 
 Models (`run_agp.sh`), each fitted at OMEGA_C 0 and 1e-40 (#440):
 

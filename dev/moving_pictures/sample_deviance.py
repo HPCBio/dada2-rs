@@ -19,6 +19,12 @@ Per sample:
                n > 0; df = 3 per cell. G grows with depth for a fixed misfit,
                so compare G_df only between samples of similar depth.
 
+--metadata is any TSV with a header row (rows starting with '#' are
+skipped): --id-col names the sample column and --group-col the column
+reported as `site` (defaults fit QIIME 2 metadata; for dev/agp_etoh's
+samples.tsv use --id-col sample --group-col site). `lane` is the L<n> prefix
+of Moving Pictures sample IDs, empty otherwise.
+
 Usage:
   sample_deviance.py --model all.json --metadata sample-metadata.tsv \\
       --tsv out.tsv aux/all/*.json
@@ -28,6 +34,7 @@ import argparse
 import json
 import math
 import os
+import re
 
 BANDS = ((2, 24), (25, 34), (35, 40))
 
@@ -69,6 +76,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--model", required=True)
     ap.add_argument("--metadata", required=True)
+    ap.add_argument("--id-col", default="sample-id")
+    ap.add_argument("--group-col", default="body-site")
     ap.add_argument("--tsv")
     ap.add_argument("aux", nargs="+")
     args = ap.parse_args()
@@ -77,11 +86,13 @@ def main():
         err = json.load(fh)["err_out"]
     site = {}
     with open(args.metadata) as fh:
+        header = fh.readline().rstrip("\n").split("\t")
+        id_i, grp_i = header.index(args.id_col), header.index(args.group_col)
         for line in fh:
             f = line.rstrip("\n").split("\t")
-            if f[0] == "sample-id" or f[0].startswith("#"):
+            if f[0].startswith("#"):
                 continue
-            site[f[0]] = f[2]
+            site[f[id_i]] = f[grp_i]
 
     model = os.path.splitext(os.path.basename(args.model))[0]
     cols = ["sample", "site", "lane", "model", "reads", "bases", "obs_sub", "exp_sub", "oe"] + \
@@ -95,7 +106,7 @@ def main():
             d = json.load(fh)
         a = d["aux"]
         r = score(a["transitions"], a["transitions_ncol"], err)
-        r.update(sample=d["sample"], site=site.get(d["sample"], ""), lane=d["sample"][1],
+        r.update(sample=d["sample"], site=site.get(d["sample"], ""), lane=d["sample"][1] if re.match(r"L\d+S", d["sample"]) else "",
                  model=model, reads=d["total_reads"])
         line = "\t".join(f"{r[c]:.4f}" if isinstance(r[c], float) else str(r[c]) for c in cols)
         print(line)
