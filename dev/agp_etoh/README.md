@@ -112,6 +112,8 @@ near-truth false positives fall and the distant ones barely move.
 
 ## OMEGA_C assessment (#228, #440; jobs 50171, 50772)
 
+The verdict is written up in `docs/findings/omega-c-calibration.md`.
+
 `sweep.slurm.sh` refits `run_all` at learn-time OMEGA_C 0, 1e-80, 1e-40, 1e-20
 and 1e-10. `label.slurm.sh` labels every mock read and runs the birth
 diagnostics. The OMEGA_C 0 and 1e-40 refits are identical to job 49917.
@@ -171,6 +173,34 @@ learn-time model:
   counting only error-free reads penalises it.
 - The Salmonella a1:a2 ratio (6:1 in the genome) is 6.7, 5.7 and 16.6 in
   Zymo.1–3, and barely moves with OMEGA_C.
+
+### Abundance against Zymo Standard I
+
+The mocks are ZymoBIOMICS Standard I (equal genomic DNA per bacterium); the
+Standard II log composition does not fit them. Expected 16S fractions are
+DNA ÷ genome size × 16S copies, from the D6310 manual's Table 2 (the formula
+reproduces Standard II's published 95.9% Listeria). They are in
+`truth/zymo_std1_16s_expected.tsv` in the data root.
+
+log2(observed / expected), 1e-40 learn-time model:
+
+| Species | Expected | dada 1e-40 (Zymo.1/2/3) | No correction |
+| --- | --- | --- | --- |
+| Staphylococcus | 0.155 | −3.1 / −2.7 / −2.8 | −3.0 / −2.5 / −2.8 |
+| Enterococcus | 0.099 | −1.7 / −1.5 / −1.3 | −1.7 / −1.4 / −1.2 |
+| Listeria | 0.141 | −1.2 / −1.6 / −1.4 | −0.9 / −1.3 / −1.1 |
+| Pseudomonas | 0.041 | +1.5 / +1.6 / +1.4 | +1.7 / +1.7 / +1.7 |
+| Salmonella | 0.104 | +0.9 / +1.0 / +0.9 | +1.2 / +1.3 / +1.2 |
+| E. coli | 0.101 | +0.8 / +0.9 / +0.9 | +1.1 / +1.2 / +1.2 |
+| Lactobacillus | 0.185 | +0.3 / +0.3 / +0.1 | −0.6 / −0.5 / −0.7 |
+| Bacillus | 0.174 | 0.0 / −0.3 / +0.2 | −0.1 / −0.4 / −0.1 |
+| mean \|log2\| | | 1.18 / 1.24 / 1.11 | 1.29 / 1.29 / 1.24 |
+
+- Wet-lab bias (extraction, PCR) dominates: Staphylococcus about 7× under,
+  Gram-negatives 2–3× over.
+- No correction is further from expected in all three mocks under both
+  learn-time models. Under the OMEGA_C 0 model, mean |log2| at dada 1e-40 is
+  1.14 / 1.19 / 1.08: the learn-time choice barely moves abundance accuracy.
 
 ### A check that needs no truth set
 

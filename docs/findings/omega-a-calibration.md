@@ -70,9 +70,9 @@ The two arms are independent and could have disagreed. They did not.
   The probe addressed `OMEGA_A`, which decides whether an ASV is *born* and so
   shows up in truth-set scoring. `OMEGA_C` decides read *attribution* after
   clustering, leaving the per-orientation ASV set unchanged — an ASV-level TP/FP
-  arm is largely blind to it. The pair was parked together and only one half has
-  been answered; the other is
-  [issue 228](https://github.com/HPCBio/dada2-rs/issues/228).
+  arm is largely blind to it. It needed a read-level instrument:
+  [OMEGA_C calibration](omega-c-calibration.md) (Illumina; the HiFi case is
+  [issue 228](https://github.com/HPCBio/dada2-rs/issues/228)).
 - **This verdict is mock-specific and platform-specific.** It is one community,
   one region, one primer pair, on PacBio HiFi. An Illumina truth set on the
   *same* mock is needed before any cross-platform statement, because an Illumina
