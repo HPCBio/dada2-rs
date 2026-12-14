@@ -109,3 +109,83 @@ Zymo.4–7 (0.1–0.9k reads) lose alleles with depth (8, 7, 2, 1 of 9). Zymo.8
 
 Open: are the extra host ASVs at 1e-40 real? The mocks only show that the
 near-truth false positives fall and the distant ones barely move.
+
+## OMEGA_C assessment (#228, #440; jobs 50171, 50772)
+
+`sweep.slurm.sh` refits `run_all` at learn-time OMEGA_C 0, 1e-80, 1e-40, 1e-20
+and 1e-10. `label.slurm.sh` labels every mock read and runs the birth
+diagnostics. The OMEGA_C 0 and 1e-40 refits are identical to job 49917.
+
+### Learn-time OMEGA_C
+
+Higher values attribute fewer reads, so 0 is the loosest setting and 1e-10 the
+strictest tested. Mock reads in TP / near-truth / distant FP ASVs (%):
+
+| Mock | 0 | 1e-80 | 1e-40 | 1e-20 | 1e-10 |
+| --- | --- | --- | --- | --- | --- |
+| Zymo.1 | 88.2/9.6/2.2 | 96.3/1.3/2.3 | 96.4/1.3/2.3 | 96.3/1.3/2.3 | 89.9/7.6/2.4 |
+| Zymo.2 | 90.6/6.9/2.6 | 96.5/0.8/2.7 | 96.3/0.8/2.9 | 96.3/0.8/2.9 | 96.3/0.8/2.9 |
+| Zymo.3 | 81.2/5.7/13.1 | 86.1/0.8/13.1 | 86.1/0.8/13.1 | 86.1/0.8/13.1 | 83.9/3.1/13.0 |
+
+- 1e-80 to 1e-20 is flat. Both ends are worse: 0 counts chimeras and foreign
+  reads as errors; 1e-10 drops real errors (Q10–24 rates 0.59× those at 0).
+- Iterations to converge: 6 at 0, 7–8 from 1e-80 to 1e-20, 10 (the default
+  cap) at 1e-10. R warns above 1e-10 during self-consistency (`dada.R:221`).
+- Host ASVs per sample rise with OMEGA_C (feces EtOH 200 / 212 / 221 at 0 /
+  1e-40 / 1e-10); the failed fraction moves by at most 0.003.
+- No member p underflows to 0 on 150 nt reads. The substitutions that 1e-40
+  excludes (56%) all have 0 < p < 1e-40, so #228's saturation problem is a
+  long-read one.
+- OMEGA_C > 1 counts no substitutions, yet `learn-errors` writes plausible rates
+  (the +1 pseudocount over `tot`): #441.
+
+### Dada-time OMEGA_C (read level)
+
+`label_reads.py` labels each unique in Zymo.1–3:
+
+| Label | Rule |
+| --- | --- |
+| allele | ≤ 2 edits from a truth allele, or ≤ 10 and no closer to a foreign ASV |
+| chimera | a two-parent join of truth alleles with ≤ 1 mismatch |
+| foreign | ≤ 4 edits from a host or blank ASV |
+
+Every threshold is then scored from one cluster trace. Pooled, under the 1e-40
+learn-time model:
+
+| dada OMEGA_C | Allele reads in own ASV | Allele reads lost | Non-allele reads in true ASVs |
+| --- | --- | --- | --- |
+| 0 | 99.40% | 0 | 1,593 (4.2%) |
+| 1e-100 | 99.40% | 0 | 793 (2.1%) |
+| 1e-40 | 99.23% | 0.17% | 605 (1.6%) |
+| 1e-20 | 97.22% | 2.2% | 390 (1.1%) |
+| > 1 (no correction) | 64.6% | 34.9% | 0 |
+
+- 1e-40 is the knee. Moving from 0 rejects about 990 non-allele reads and loses
+  about 60 allele reads. Moving on to 1e-20 loses about 750 more allele reads
+  and rejects only about 215 more non-allele reads.
+- The learn-time model matters more. Allele reads stuck in near-truth ASVs are
+  7.3% under the OMEGA_C 0 model and 0.5% under 1e-40.
+- No correction (OMEGA_C > 1; benjjneb/dada2#1215 suggests it may estimate
+  abundance better) halves Lactobacillus (0.23 → 0.12 of reads in all three
+  mocks). Lactobacillus carries the systematic Q14–16 error at position 60, so
+  counting only error-free reads penalises it.
+- The Salmonella a1:a2 ratio (6:1 in the genome) is 6.7, 5.7 and 16.6 in
+  Zymo.1–3, and barely moves with OMEGA_C.
+
+### A check that needs no truth set
+
+Ben Callahan suggests birth diagnostics (benjjneb/dada2#836): ASVs born one
+substitution from their parent, at low quality, point to a model that
+struggles at low quality. `birth_stats.py` gives the share of single-substitution
+births with birth quality below 25:
+
+| Learn-time OMEGA_C | Hosts (240 samples) | Mocks |
+| --- | --- | --- |
+| 0 | 3.9% (97) | 44% (4 of 9) |
+| 1e-80, 1e-40, 1e-20 | 1.6% (41–46) | 0% |
+| 1e-10 | 1.8% | 17% (1 of 6) |
+
+The near-truth false positives of the mocks also appear in host samples under
+an OMEGA_C 0 model, mostly in feces (7.1% vs 3.0%). A user can run this check
+on their own data. The ~2,000 extra host ASVs at 1e-40 are not low-quality
+single-substitution births; whether they are real is still open.
