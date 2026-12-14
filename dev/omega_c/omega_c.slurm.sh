@@ -1,0 +1,81 @@
+#!/bin/bash
+#SBATCH -p hpcbioamd
+#SBATCH -N 1
+#SBATCH -n 24
+#SBATCH --mem=64g
+#SBATCH -t 08:00:00
+#SBATCH -J omega-c-440
+#SBATCH --mail-type=END,FAIL
+#SBATCH -o %x.%j.out
+#SBATCH -e %x.%j.err
+# #440, not a benchmark: learn-time OMEGA_C 0 (R learnErrors) vs 1e-40, each
+# through learn -> dada-pooled -> merge (paired) -> table -> chimeras, with
+# taxonomy assigned once over both arms' ASVs. dada's own OMEGA_C stays at its
+# default in both arms. The two arms run side by side, half the CPUs each.
+#
+# Usage: sbatch omega_c.slurm.sh DATASET [DATASET ...]
+#   DATASET: agp (PRJEB42056, MiSeq SE 150) | f1000 (MiSeq SOP full run, PE 2x250)
+set -euo pipefail
+export LC_ALL=C
+P=/home/groups/hpcbio/projects/hpcbio/2026-04-14-dada2-rs
+REPO=$SLURM_SUBMIT_DIR/dada2-rs
+SILVA=/home/groups/hpcbio/data/dada2/SILVA138
+GENUS=$SILVA/silva_nr99_v138.2_toGenus_trainset.fa.gz
+SPECIES=$SILVA/silva_v138.2_assignSpecies.fa.gz
+D=$REPO/dev/omega_c
+ARMS="0 1e-40"
+HALF=$((SLURM_NTASKS / 2))
+
+module load Miniconda3-env
+eval "$(conda shell.bash hook)"; conda activate rust-dev
+export CARGO_TARGET_DIR=$SLURM_SUBMIT_DIR/target
+(cd "$REPO" && cargo build --release --offline --locked)
+BIN=$CARGO_TARGET_DIR/release/dada2-rs
+echo "== dada2-rs $("$BIN" --version) ($(git -C "$REPO" rev-parse --short HEAD))"
+
+for ds in "$@"; do
+  OUT=$SLURM_SUBMIT_DIR/$ds
+  mkdir -p "$OUT"
+  REV=; MOCKS=; TRUTH=
+  case $ds in
+    agp)
+      A=$P/results/2026-12-13-agp-etoh-105/out
+      cp "$A/kept.txt" "$OUT/names.txt"
+      sed "s#.*#$A/filtered/&.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
+      TRUTH=$A/truth150.fa
+      MOCKS=$(grep '^Zymo' "$OUT/names.txt" | paste -sd,)
+      ;;
+    f1000)
+      F=$P/data/prepped/MiSeq-F1000/filter
+      ls "$F"/*.R1.fastq.gz | sed 's#.*/##; s/\.R1\.fastq\.gz$//' > "$OUT/names.txt"
+      sed "s#.*#$F/&.R1.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
+      sed "s#.*#$F/&.R2.fastq.gz#" "$OUT/names.txt" > "$OUT/rev.txt"
+      REV=$OUT/rev.txt
+      TRUTH=$P/data/F1000-Mothur-Data/truth/hmp_mock_v4.fa
+      MOCKS=Mock_S280,Mock2_S366
+      ;;
+    *) echo "unknown dataset $ds" >&2; exit 1 ;;
+  esac
+  echo "== $ds: $(wc -l < "$OUT/names.txt") samples $(date +%T)"
+  for oc in $ARMS; do
+    env B="$BIN" OUT="$OUT/oc$oc" OC="$oc" JOBS="$HALF" NAMES="$OUT/names.txt" FWD="$OUT/fwd.txt" \
+      REV="$REV" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
+  done
+  wait
+  cat "$OUT"/arm_oc*.log
+
+  echo "== taxonomy $(date +%T)"
+  tabs=(); for oc in $ARMS; do tabs+=("$OUT/oc$oc/seqtab.json" "$OUT/oc$oc/seqtab_nochim.json"); done
+  python3 "$D/union_fasta.py" "${tabs[@]}" > "$OUT/union.fa"
+  echo "union ASVs: $(grep -c '>' "$OUT/union.fa")"
+  "$BIN" assign-taxonomy --ref-fasta "$GENUS" --threads "$SLURM_NTASKS" -o "$OUT/tax.json" \
+    "$OUT/union.fa" 2> "$OUT/tax.log"
+  "$BIN" assign-species --ref-fasta "$SPECIES" -o "$OUT/species.json" "$OUT/tax.json" \
+    2> "$OUT/species.log"
+
+  echo "== compare $(date +%T)"
+  python3 "$D/compare_arms.py" --a "oc0=$OUT/oc0" --b "oc1e-40=$OUT/oc1e-40" --dada2-rs "$BIN" \
+    --taxonomy "$OUT/species.json" --truth "$TRUTH" --mocks "$MOCKS" \
+    --tsv-dir "$OUT/compare" --threads "$SLURM_NTASKS" | tee "$OUT/compare.txt"
+done
+echo "== done $(date +%T)"
