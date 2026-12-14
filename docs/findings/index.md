@@ -55,8 +55,10 @@ reader benefit. Three homes, and only three:
   (0.17% of allele reads lost, about 990 non-allele reads kept out). Fitting
   `learn-errors` at R's 0 inflates high-quality rates and turns systematic
   low-quality errors into near-truth ASVs; 1e-80 to 1e-20 is flat. No
-  correction (`OMEGA_C` > 1) biases abundance by taxon. Includes a check that
-  needs no truth set (low-quality single-substitution births).
+  correction (`OMEGA_C` > 1) biases abundance by taxon. Half of what an
+  OMEGA_C 0 fit counts comes from unrelated singletons in cluster 0, which is
+  compared without the k-mer screen. Includes a check that needs no truth set
+  (low-quality single-substitution births).
 - [`--nbases` and error-model convergence](learn-errors-nbases-convergence.md) —
   **the `1e8` default is inside the noise floor of which samples you drew.** On a
   full MiSeq run, five models fitted at the *same* budget with different sample

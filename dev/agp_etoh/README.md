@@ -221,3 +221,25 @@ The near-truth false positives of the mocks also appear in host samples under
 an OMEGA_C 0 model, mostly in feces (7.1% vs 3.0%). A user can run this check
 on their own data. The ~2,000 extra host ASVs at 1e-40 are not low-quality
 single-substitution births; whether they are real is still open.
+
+### Where the extra substitutions come from (jobs 50776, 50780)
+
+At OMEGA_C 0, 49.6% of counted substitutions come from cluster-0 members that
+fail the k-mer screen against their centre: 94,223 reads, nearly all
+singletons, about 52 mismatches each. Cluster 0 is compared without the screen
+in every dada run, so these reads keep an alignment there. Boundary reads
+(0 < p < 1e-40, passing the screen) carry 6.3% (`cluster0_share.py`).
+
+`learn-errors --screen-counts` (PR #443, closed unmerged) counts only reads
+passing the screen:
+
+| | 0 | 0 + screen | 1e-40 | 1e-40 + screen |
+| --- | --- | --- | --- | --- |
+| Near-truth reads, Zymo.1 / 2 / 3 (%) | 9.6 / 6.9 / 5.7 | 3.7 / 0.8 / 0.8 | 1.3 / 0.8 / 0.8 | 1.3 / 0.8 / 0.8 |
+| Q35–40 rate vs 0 | 1.00 | 0.30 | 0.18 | 0.18 |
+| Low-Q single-substitution births, hosts / mocks | 3.9% / 44% | 2.0% / 0% | 1.6% / 0% | 1.6% / 0% |
+| Feces EtOH ASVs per sample | 200 | 209 | 212 | 212 |
+
+The screen fixes two of three mocks; the boundary reads account for the rest.
+At 1e-40 it changes nothing, so 1e-40 subsumes it.
+

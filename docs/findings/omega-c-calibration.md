@@ -6,10 +6,12 @@
   about 990 non-allele reads out of true ASVs and loses about 60 allele reads
   (0.17%). Going stricter costs far more allele reads than it saves.
 - **In `learn-errors`, the R default of 0 is the weak point.** It counts
-  chimeric, foreign and boundary reads as errors, which inflates high-quality
-  error rates. Frequent systematic low-quality errors then become ASVs one
-  substitution from a true allele. Fitting at 1e-80 to 1e-20 removes most of
-  them (near-truth reads 6–10% → at most 1.3%), and that range is flat.
+  every read attached to a cluster as an error copy, and half of what it
+  counts comes from unrelated singletons parked in cluster 0, which is
+  compared without the k-mer screen. That inflates high-quality error rates,
+  and frequent systematic low-quality errors then become ASVs one substitution
+  from a true allele. Fitting at 1e-80 to 1e-20 removes most of them
+  (near-truth reads 6–10% → at most 1.3%), and that range is flat.
 - **No correction (`OMEGA_C` > 1) is not a better abundance estimate here.**
   It halves *Lactobacillus*, which carries a systematic error, and is slightly
   further from the expected composition in every mock.
@@ -61,7 +63,8 @@ with `dada` at 1e-40:
 
 - **Mechanism.** At 0, reads that `dada` would leave unattributed carry about
   57% of the fitted substitutions, and the Q35–40 rates come out 5.5× those of
-  the 1e-40 model.
+  the 1e-40 model. Most of them are not boundary reads (see
+  [below](#where-the-extra-substitutions-come-from)).
   Higher mismatch rates lower every read's λ. The near-truth ASVs are systematic
   Q14–16 errors present in 20–28% of an allele's reads (*Lactobacillus*
   position 60 C→T, *Bacillus* position 100 T→G). Under the 0 model their
@@ -84,6 +87,42 @@ with `dada` at 1e-40:
 - `OMEGA_C` > 1 counts no substitutions, yet `learn-errors` still writes
   plausible rates from its pseudocount
   ([issue 441](https://github.com/HPCBio/dada2-rs/issues/441)).
+
+## Where the extra substitutions come from
+
+Every `dada` run, including each `learn-errors` iteration, compares all reads
+to cluster 0 without the k-mer screen (R `Rmain.cpp` `b_compare(…, 1.0, …)`;
+the initial compare in `src/dada.rs`). A read far from every centre therefore
+keeps an alignment to cluster 0. If it is a singleton it is never born (its
+conditional p is 1) and no other centre is compared with it, so it stays
+there. At `OMEGA_C` 0 its mismatches, about 52 per read, are counted as
+sequencing errors. Under the full OMEGA_C 0 model
+(`dev/agp_etoh/cluster0_share.py`, job 50776):
+
+| Members | Reads | Share of counted substitutions |
+| --- | --- | --- |
+| cluster 0, failing the k-mer screen (0.42) | 94,223 (94,218 uniques) | **49.6%** |
+| any cluster, passing, 0 < p < 1e-40 | 38,077 | 6.3% |
+| any cluster, passing, p ≥ 1e-40 | 1,825,151 | 43.7% |
+| cluster 0, failing, p ≥ 1e-40 | 1,894 | 0.4% |
+
+A direct test (PR #443, closed unmerged; job 50780) counted a read only if
+it passes the k-mer screen against its own centre, leaving clustering
+unchanged:
+
+| | 0 | 0, screened counts | 1e-40 | 1e-40, screened counts |
+| --- | --- | --- | --- | --- |
+| Near-truth reads, Zymo.1 / 2 / 3 (%) | 9.6 / 6.9 / 5.7 | 3.7 / 0.8 / 0.8 | 1.3 / 0.8 / 0.8 | 1.3 / 0.8 / 0.8 |
+| Q35–40 rate vs plain 0 | 1.00 | 0.30 | 0.18 | 0.18 |
+| Low-Q single-substitution births, hosts / mocks | 3.9% / 44% | 2.0% / 0% | 1.6% / 0% | 1.6% / 0% |
+
+- **The unrelated singletons are the main cause.** Dropping them alone fixes
+  two of the three mocks and removes the low-quality births from the mocks.
+- **They are not the whole cause.** Zymo.1 keeps 3.7% near-truth reads and the
+  high-quality rates stay 1.65× those at 1e-40: the boundary reads matter too.
+- **At 1e-40 the screen is a no-op** (identical ASVs in every group): the far
+  singletons already have p far below 1e-40. Fitting at 1e-40 does everything
+  the screen does, so the screen was not merged.
 
 ## Dada-time OMEGA_C: the read-level instrument
 
@@ -178,6 +217,13 @@ The mocks' false positives have a counterpart in host data, mostly in feces
   second run ([issue 440](https://github.com/HPCBio/dada2-rs/issues/440)).
 - **Guard the degenerate fit**: warn when the transition counts hold no
   substitutions ([issue 441](https://github.com/HPCBio/dada2-rs/issues/441)).
+- **Do not retry a counting screen** as the fix: it explains the mechanism but
+  is subsumed by 1e-40.
+- **Revisit the k-mer screen work with this in mind.** The
+  [KDIST cutoff decoupling](kdist-cutoff-decoupling.md) found that changing
+  the learn-errors cutoff perturbs the error model. Cluster 0's unscreened
+  compare, and which far reads stay attached to it, is one route by which the
+  screen reaches the model at `OMEGA_C` 0.
 - **Still open:** whether the roughly 2,000 extra host ASVs under a 1e-40 model
   are real; and the long-read case, where p underflows to 0 (MSA-1003 HiFi,
   [issue 228](https://github.com/HPCBio/dada2-rs/issues/228)).
