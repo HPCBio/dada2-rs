@@ -26,6 +26,7 @@
 #      TRUTH (Zymo V4 FASTA, full length), OUT, JOBS (default 8),
 #      LEARN_OMEGA_C (default "0 1e-40"), AUX_MODELS (default below),
 #      MODELS_ONLY (regex: learn only models whose name matches),
+#      LEARN_FLAGS (extra learn-errors flags), LEARN_SUFFIX (appended to names),
 #      CONV_OMEGA_C (default "0 1e-40 1e-10"), TRACE_MODEL (default run_all_oc0).
 set -euo pipefail
 
@@ -94,10 +95,10 @@ EOF
                 FNR > 1 && ($1 in k) && ('"$cond"') {print d "/" $1 ".fastq.gz"}' \
                 "$OUT/kept.txt" "$S")
             for oc in $OCS; do
-                m=${name}_oc$oc
+                m=${name}_oc$oc${LEARN_SUFFIX:-}
                 # shellcheck disable=SC2086
                 "$B" learn-errors $files --nbases "$nb" --omega-c "$oc" --threads "$JOBS" \
-                    --verbose -o "$OUT/models/$m.json" 2> "$OUT/models/$m.log"
+                    ${LEARN_FLAGS:-} --verbose -o "$OUT/models/$m.json" 2> "$OUT/models/$m.log"
                 echo "$m: $(grep -c 'loaded' "$OUT/models/$m.log") of $(echo $files | wc -w) samples loaded"
             done
         done <<< "$MODELS"
