@@ -27,7 +27,8 @@ import math
 
 
 def log10_tail(a, e):
-    """log10 P(X >= a | X >= 1) for X ~ Poisson(e), summed in log space."""
+    """log10 P(X >= a), X ~ Poisson(e), summed in log space: the unconditional
+    tail that dada compares to OMEGA_C (calc_pA with prior = true)."""
     if e <= 0:
         return float("-inf")
     lg = lambda k: -e + k * math.log(e) - math.lgamma(k + 1)
@@ -39,7 +40,7 @@ def log10_tail(a, e):
         if t < tot - 40 or k > a + 100000:
             break
         k += 1
-    return (tot - math.log(-math.expm1(-e))) / math.log(10)
+    return tot / math.log(10)
 
 
 def group_of(m):

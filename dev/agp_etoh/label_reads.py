@@ -8,13 +8,14 @@ on OMEGA_C, so one `dada --cluster-trace` run scores every threshold.
 
 Each unique in a mock's trace gets a label from what it is, not from what dada
 did with it:
-  allele    within --max-edit of a truth allele, and no closer to a foreign
+  allele    within 2 edits of a truth allele; or not a truth chimera, within
+            --max-edit (10) of a truth allele and no closer to a foreign
             sequence: an error copy of that allele (edit 0 = the allele itself)
-  chimera   not an allele copy (edit >= 3), but a two-parent join of truth
-            alleles with <= 1 mismatch (substitution-only, equal length)
-  foreign   within --max-edit of a foreign sequence (an ASV from a host or
-            blank sample that is more than --max-edit from every truth allele):
-            cross-talk or contamination
+  chimera   3+ edits from every allele, but a two-parent join of truth alleles
+            with <= 1 mismatch (substitution-only, equal length)
+  foreign   within --foreign-edit (4) of a foreign sequence (an ASV from a host
+            or blank sample more than --foreign-edit from every truth allele)
+            and closer to it than to any allele: cross-talk or contamination
   other     none of these (e.g. PhiX or off-target)
 Edits come from `dada2-rs reference-eval` (banded NW).
 
@@ -33,6 +34,12 @@ Outputs:
                   center's truth allele (or ""), is_center, log10 p
   --sweep TSV     per sample and pooled ("ALL"), threshold, read counts per
                   outcome
+  --abundance TSV per sample, threshold (1e-40 and 1.5 = no correction) and
+                  species: reads attributed to its truth clusters and their
+                  fraction; with --composition (TSV: species as in the truth
+                  names, e.g. Escherichia_coli, and expected fraction) also the log2 ratio to expected. The two
+                  Salmonella alleles (genomic copies 6:1) give a ratio check
+                  that needs no composition table
   stdout          pooled sweep table, and the calibration of allele copies:
                   quantiles of log10 p and the fraction below each threshold
 
@@ -71,7 +78,8 @@ def read_fasta(path):
 
 
 def log10_tail(a, e):
-    """log10 P(X >= a | X >= 1), X ~ Poisson(e), summed in log space."""
+    """log10 P(X >= a), X ~ Poisson(e), summed in log space: the unconditional
+    tail that dada compares to OMEGA_C (calc_pA with prior = true)."""
     if e <= 0:
         return float("-inf")
     lg = lambda k: -e + k * math.log(e) - math.lgamma(k + 1)
@@ -82,7 +90,21 @@ def log10_tail(a, e):
         if t < tot - 40 or k > a + 100000:
             break
         k += 1
-    return (tot - math.log(-math.expm1(-e))) / math.log(10)
+    return tot / math.log(10)
+
+
+def short(name):
+    """Species, plus the allele suffix when it is not the first (a1)."""
+    if not name:
+        return ""
+    head = name.split(";")[0]
+    sp = head.split("_complete")[0]
+    al = head.rsplit("_", 1)[-1]
+    return sp if al == "a1" else f"{sp}_{al}"
+
+
+def species(allele):
+    return allele.rsplit("_a", 1)[0] if allele.rsplit("_", 1)[-1][:1] == "a" and allele.rsplit("_", 1)[-1][1:].isdigit() else allele
 
 
 def hamming(a, b):
@@ -135,13 +157,16 @@ def main():
     ap.add_argument("--foreign-dada", help="dada output dir; non-mock samples' ASVs form the foreign set")
     ap.add_argument("--samples", help="samples.tsv (needed with --foreign-dada)")
     ap.add_argument("--workdir", required=True)
-    ap.add_argument("--max-edit", type=int, default=4)
+    ap.add_argument("--max-edit", type=int, default=10)
+    ap.add_argument("--foreign-edit", type=int, default=4)
+    ap.add_argument("--abundance")
+    ap.add_argument("--composition")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--uniques")
     ap.add_argument("--sweep")
     args = ap.parse_args()
     os.makedirs(args.workdir, exist_ok=True)
-    D = args.max_edit
+    D, F = args.max_edit, args.foreign_edit
 
     truth = read_fasta(args.truth)
     truth_seq = {s: n for n, s in truth}
@@ -159,11 +184,11 @@ def main():
             with open(os.path.join(args.foreign_dada, f)) as fh:
                 for a in json.load(fh)["asvs"]:
                     seqs.add(a["sequence"])
-        seqs = [s for s in seqs if min(hamming(s, t) for _, t in truth) > D]
+        seqs = [s for s in seqs if min(hamming(s, t) for _, t in truth) > F]
         foreign_fa = os.path.join(args.workdir, "foreign.fa")
         with open(foreign_fa, "w") as fh:
             fh.writelines(f">f{i}\n{s}\n" for i, s in enumerate(sorted(seqs)))
-        print(f"foreign set: {len(seqs)} host/blank ASVs more than {D} edits from truth")
+        print(f"foreign set: {len(seqs)} host/blank ASVs more than {F} edits from truth")
 
     # Every unique of every mock trace, keyed sample:raw_seq_id.
     uniq = {}
@@ -199,15 +224,17 @@ def main():
         tref, te = t_hit.get(k, ("", 10**6))
         fe = f_hit.get(k, ("", 10**6))[1]
         cm = chimera_mm(u["seq"], truth) if te >= 3 else 10**6
-        if te <= D and te <= fe:
+        if te <= 2:
             lab = "allele"
         elif cm <= 1:
             lab = "chimera"
-        elif fe <= D:
+        elif te <= D and te <= fe:
+            lab = "allele"
+        elif fe <= F:
             lab = "foreign"
         else:
             lab = "other"
-        u.update(label=lab, truth_ref=tref.split("_complete")[0] if lab == "allele" else "",
+        u.update(label=lab, truth_ref=short(tref) if lab == "allele" else "",
                  truth_edit=te, foreign_edit=fe, chim_mm=cm)
 
     if args.uniques:
@@ -216,12 +243,12 @@ def main():
         with open(args.uniques, "w") as fh:
             fh.write("\t".join(cols) + "\n")
             for k, u in uniq.items():
-                row = dict(u, id=k, center_truth=u["center_truth"].split("_complete")[0])
+                row = dict(u, id=k, center_truth=short(u["center_truth"]))
                 fh.write("\t".join(f"{row[c]:.2f}" if c == "log10p" else str(row[c]) for c in cols) + "\n")
 
     def outcome(u, thr):
         placed = u["is_center"] or thr == 0.0 or u["log10p"] >= math.log10(thr)
-        ct = u["center_truth"].split("_complete")[0]
+        ct = short(u["center_truth"])
         if u["label"] == "allele":
             if not ct:
                 return "allele:nontruth_cluster"
@@ -262,18 +289,51 @@ def main():
               f" {c['allele:nontruth_cluster'] / allele_tot:>13.4f} {c['allele:unattributed'] / allele_tot:>10.4f}"
               f" {fa:>13} {fa / into if into else 0:>27.4%}")
 
+    if args.abundance:
+        comp = {}
+        if args.composition:
+            for r in csv.reader(open(args.composition), delimiter="\t"):
+                if r and not r[0].startswith("#"):
+                    comp[r[0]] = float(r[1])
+        alleles = [short(n) for n, _ in truth]
+        def key(u):
+            return short(u["center_truth"]) or None
+        rows = []
+        for s_ in sorted({u["sample"] for u in uniq.values()}):
+            for thr in (1e-40, 1.5):
+                cnt = collections.Counter()
+                for u in uniq.values():
+                    if u["sample"] != s_ or not key(u):
+                        continue
+                    if u["is_center"] or u["log10p"] >= math.log10(thr):
+                        cnt[key(u)] += u["abundance"]
+                tot = sum(cnt.values()) or 1
+                for a in sorted({species(x) for x in alleles}):
+                    n_sp = sum(v for k, v in cnt.items() if species(k) == a)
+                    exp = comp.get(a)
+                    fr = n_sp / tot
+                    l2 = math.log2(fr / exp) if exp and fr > 0 else None
+                    rows.append([s_, f"{thr:g}", a, n_sp, f"{fr:.4f}", "" if exp is None else exp,
+                                 "" if l2 is None else f"{l2:.3f}"])
+                sa, sb = cnt.get("Salmonella_enterica", 0), cnt.get("Salmonella_enterica_a2", 0)
+                print(f"{s_} T={thr:g}: Salmonella a1:a2 = {sa}:{sb}"
+                      + (f" = {sa / sb:.2f} (genomic 6.00)" if sb else ""))
+        with open(args.abundance, "w") as fh:
+            fh.write("sample\tthreshold\tspecies\treads\tfraction\texpected\tlog2_ratio\n")
+            fh.writelines("\t".join(str(x) for x in r) + "\n" for r in rows)
+
     # Calibration: allele copies (not centers) in their own allele's cluster.
     lps = sorted(u["log10p"] for u in uniq.values() for _ in range(1)
                  if u["label"] == "allele" and not u["is_center"]
-                 and u["center_truth"].split("_complete")[0] == u["truth_ref"])
+                 and short(u["center_truth"]) == u["truth_ref"])
     w = collections.Counter()
     for u in uniq.values():
-        if u["label"] == "allele" and not u["is_center"] and u["center_truth"].split("_complete")[0] == u["truth_ref"]:
+        if u["label"] == "allele" and not u["is_center"] and short(u["center_truth"]) == u["truth_ref"]:
             for thr in THRESHOLDS[1:]:
                 if u["log10p"] < math.log10(thr):
                     w[thr] += u["abundance"]
     nreads = sum(u["abundance"] for u in uniq.values() if u["label"] == "allele" and not u["is_center"]
-                 and u["center_truth"].split("_complete")[0] == u["truth_ref"])
+                 and short(u["center_truth"]) == u["truth_ref"])
     if lps:
         q = lambda f: lps[int(f * (len(lps) - 1))]
         print(f"\ncalibration: {len(lps)} allele-copy uniques ({nreads} reads) in their own cluster;"
