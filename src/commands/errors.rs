@@ -34,6 +34,7 @@ pub(crate) fn run_learn_errors(args: cli::LearnErrorsArgs) -> io::Result<()> {
         fit,
         denoise,
         experimental,
+        screen_counts,
         threads,
         output,
         compact,
@@ -71,7 +72,7 @@ pub(crate) fn run_learn_errors(args: cli::LearnErrorsArgs) -> io::Result<()> {
         "learn-errors",
         all_inputs,
         resolved,
-        max_consist,
+        (max_consist, screen_counts),
         diag,
         &pool,
         verbose,
@@ -124,7 +125,7 @@ pub(crate) fn run_errors_from_sample(args: cli::ErrorsFromSampleArgs) -> io::Res
         "errors-from-sample",
         all_inputs,
         resolved,
-        max_consist,
+        (max_consist, false),
         diag,
         &pool,
         verbose,
@@ -196,7 +197,7 @@ fn learn_and_write(
     tag: &'static str,
     all_inputs: Vec<Vec<dada::RawInput>>,
     (err_fun, align_params, dada_params): (ErrFun, AlignParams, dada::DadaParams),
-    max_consist: usize,
+    (max_consist, screen_counts): (usize, bool),
     diag: cli::LearnDiagArgs,
     pool: &rayon::ThreadPool,
     verbose: bool,
@@ -209,8 +210,9 @@ fn learn_and_write(
         std::fs::create_dir_all(dir)?;
     }
 
-    let params_snapshot =
+    let mut params_snapshot =
         build_learned_err_params(&err_fun, max_consist, &dada_params, &align_params);
+    params_snapshot.screen_counts = screen_counts;
 
     // Before the learn loop, so a mismatched errfun can be stopped early (#98).
     let (input_quality, quality_warnings) =
@@ -237,6 +239,7 @@ fn learn_and_write(
             &err_fun,
             dada_params,
             max_consist,
+            screen_counts,
             LearnDiagOptions {
                 verbose,
                 diag_dir: diag.diag_dir.as_deref(),
@@ -442,6 +445,7 @@ fn build_learned_err_params(
         errfun_cmd,
         loess: loess_cfg.map(Into::into),
         max_consist,
+        screen_counts: false,
         omega_a: dp.omega_a,
         // Deliberately not embedded: learn-time `omega_c` (R default 0)
         // differs from dada-time (R default 1e-40) and must not transfer.

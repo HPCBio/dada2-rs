@@ -28,6 +28,7 @@ use crate::error_models::{
     LoessConfig, LoessSurface, accumulate_trans, binned_qual_errfun, external_errfun, loess_errfun,
     noqual_errfun, pacbio_errfun,
 };
+use crate::kmers::{assign_kmer, kmer_dist};
 use crate::metrics::{LearnPass, RunMetrics};
 use crate::misc::WithPath;
 use crate::misc::nt_encode;
@@ -304,6 +305,11 @@ pub struct LearnedErrParams {
     pub greedy: bool,
     #[serde(default)]
     pub max_clust: usize,
+
+    /// Transitions were counted only for reads passing the k-mer screen to
+    /// their center (`--screen-counts`, issue #440). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_counts: bool,
 
     // ---- AlignParams ----
     #[serde(default)]
@@ -682,6 +688,7 @@ fn detect_nq(all_inputs: &[Vec<RawInput>]) -> usize {
 ///
 /// Side effect: populates `raw_cache` so iter 1's encoding + k-mer build is
 /// reused.
+#[allow(clippy::too_many_arguments)]
 fn run_init_pass(
     all_inputs: &[Vec<RawInput>],
     raw_cache: &mut [Option<Vec<Raw>>],
@@ -689,9 +696,11 @@ fn run_init_pass(
     dada_params: &mut DadaParams,
     nq: usize,
     verbose: bool,
+    screen_counts: bool,
     runs: &mut Vec<SampleRun>,
 ) -> io::Result<(Vec<f64>, LearnPass)> {
     let align_params = dada_params.align;
+    let screen = count_screen(screen_counts, &align_params);
     let t_dada = Instant::now();
     // R: erri = matrix(1, nrow=16, ncol=...). Every entry, not just diagonal.
     let saved_max_clust = dada_params.max_clust;
@@ -713,7 +722,7 @@ fn run_init_pass(
                 |(mut result, reused_raws)| {
                     *cache_slot = Some(reused_raws);
                     let t_trans = Instant::now();
-                    let t = build_trans_mat(inputs, &result, &align_params, nq);
+                    let t = build_trans_mat(inputs, &result, &align_params, nq, screen);
                     (t, result.metrics.take(), t_trans.elapsed())
                 },
             );
@@ -793,16 +802,27 @@ fn run_init_pass(
     Ok((new_err, pass))
 }
 
+/// `(k, cutoff)` for `build_trans_mat` when `--screen-counts` is on.
+fn count_screen(on: bool, ap: &AlignParams) -> Option<(usize, f64)> {
+    on.then_some((ap.kmer_size, ap.kdist_cutoff))
+}
+
 /// Build the 16 × `nq` transition count matrix from a single DADA result.
 ///
 /// For every input raw that was assigned to a cluster, aligns the raw against
 /// its cluster center and counts (ref_nt → query_nt) transitions at each
 /// quality-score column.
+///
+/// With `screen = Some((k, cutoff))` a raw is counted only if its k-mer
+/// distance to its center is at most `cutoff` (`--screen-counts`, issue #440):
+/// cluster 0 is compared unscreened, so reads far from every center keep an
+/// alignment there, and at OMEGA_C 0 their mismatches would count as errors.
 fn build_trans_mat(
     inputs: &[RawInput],
     result: &crate::dada::DadaResult,
     align_params: &AlignParams,
     nq: usize,
+    screen: Option<(usize, f64)>,
 ) -> Vec<u32> {
     // Build Raw stubs for cluster centers (no quality scores needed).
     let center_raws: Vec<Raw> = result
@@ -810,6 +830,10 @@ fn build_trans_mat(
         .iter()
         .map(|c| Raw::new(c.sequence.clone(), None, 0, false))
         .collect();
+    let center_kmers: Vec<Vec<u16>> = match screen {
+        Some((k, _)) => center_raws.iter().map(|r| assign_kmer(&r.seq, k)).collect(),
+        None => Vec::new(),
+    };
 
     // Parallel reduction: each rayon task builds a private 16*nq trans
     // matrix for a subset of inputs, then we sum them. Each task gets its
@@ -832,6 +856,19 @@ fn build_trans_mat(
                 let count = inp.abundance as f64;
 
                 let seq: Vec<u8> = inp.seq.bytes().map(nt_encode).collect();
+                if let Some((k, cutoff)) = screen {
+                    let c = &center_raws[ci];
+                    let d = kmer_dist(
+                        &assign_kmer(&seq, k),
+                        seq.len(),
+                        &center_kmers[ci],
+                        c.seq.len(),
+                        k,
+                    );
+                    if d > cutoff {
+                        return (trans, buf);
+                    }
+                }
                 let raw_query = Raw::from_qual_sums(seq, Some(sums), inp.abundance, false);
                 let raw_center = &center_raws[ci];
 
@@ -924,6 +961,7 @@ pub fn learn_errors(
     errfun: &ErrFun,
     mut dada_params: DadaParams,
     max_consist: usize,
+    screen_counts: bool,
     diag: LearnDiagOptions<'_>,
 ) -> io::Result<LearnErrorsResult> {
     let LearnDiagOptions {
@@ -980,9 +1018,11 @@ pub fn learn_errors(
         &mut dada_params,
         nq,
         verbose,
+        screen_counts,
         &mut runs,
     )?;
     let mut passes = vec![init_pass];
+    let screen = count_screen(screen_counts, &dada_params.align);
 
     let mut converged = false;
     let mut iterations = 0usize;
@@ -1023,7 +1063,7 @@ pub fn learn_errors(
                     |(result, reused_raws)| {
                         *cache_slot = Some(reused_raws);
                         let t_trans = Instant::now();
-                        let t = build_trans_mat(inputs, &result, &dada_params.align, nq);
+                        let t = build_trans_mat(inputs, &result, &dada_params.align, nq, screen);
                         (t, result, t_trans.elapsed())
                     },
                 );
@@ -1328,6 +1368,101 @@ pub fn learn_indels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--screen-counts` (#440): a read unrelated to every centre sits in
+    /// cluster 0 (compared unscreened) and, at OMEGA_C 0, its mismatches are
+    /// counted; the screen drops it and keeps the one-substitution reads.
+    #[test]
+    fn screen_counts_drops_unrelated_cluster0_member() {
+        use crate::dada::{DenoiseOpts, dada_uniques};
+        use crate::metrics::MeasureLevel;
+        use crate::nwalign::{AlignBackend, EndModel, ScreenBackend};
+
+        fn seq(seed: u64, len: usize) -> String {
+            let mut s = seed;
+            (0..len)
+                .map(|_| {
+                    s = s
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    b"ACGT"[(s >> 33) as usize % 4] as char
+                })
+                .collect()
+        }
+        let nq = 41;
+        let input = |seq: &str, abundance: u32| RawInput {
+            seq: seq.to_string(),
+            abundance,
+            prior: false,
+            quals: Some(vec![30 * abundance; seq.len()]),
+        };
+        let base = seq(1, 150);
+        let mut one_sub = base.clone().into_bytes();
+        one_sub[10] = if one_sub[10] == b'A' { b'C' } else { b'A' };
+        let one_sub = String::from_utf8(one_sub).unwrap();
+        let unrelated = seq(99, 150);
+        let inputs = vec![input(&base, 1000), input(&one_sub, 3), input(&unrelated, 1)];
+
+        let align = AlignParams {
+            backend: AlignBackend::Nw,
+            end_model: EndModel::EndsFree,
+            wfa_max_edits: 0,
+            match_score: 5,
+            mismatch: -4,
+            gap_p: -8,
+            gap_open_p: 0,
+            homo_gap_p: -8,
+            use_kmers: true,
+            kdist_cutoff: 0.42,
+            screen_backend: ScreenBackend::Kmer,
+            minimizer_k: crate::minimizers::MINIMIZER_K,
+            minimizer_w: crate::minimizers::MINIMIZER_W,
+            screen_audit: false,
+            kmer_size: crate::kmers::KMER_SIZE,
+            band: 16,
+            vectorized: true,
+            gapless: true,
+            batch_align: false,
+        };
+        let opts = DenoiseOpts {
+            omega_a: 1e-40,
+            omega_c: 0.0,
+            omega_p: 1e-4,
+            detect_singletons: false,
+            max_clust: 0,
+            min_fold: 1.0,
+            min_hamming: 1,
+            min_abund: 1,
+            use_quals: true,
+            greedy: true,
+        };
+        let err: Vec<f64> = (0..16)
+            .flat_map(|t| std::iter::repeat_n(if t / 4 == t % 4 { 0.997 } else { 0.001 }, nq))
+            .collect();
+        let params = DadaParams::new(align, err, nq, opts, 1, false, MeasureLevel::Off);
+        let result = dada_uniques(&inputs, &params).unwrap();
+        assert_eq!(result.clusters.len(), 1, "one ASV expected");
+        assert_eq!(
+            result.map[2],
+            Some(0),
+            "unrelated read must sit in cluster 0"
+        );
+
+        let off_diag = |t: &[u32]| -> u32 {
+            (0..16)
+                .filter(|r| r / 4 != r % 4)
+                .map(|r| t[r * nq..(r + 1) * nq].iter().sum::<u32>())
+                .sum()
+        };
+        let all = build_trans_mat(&inputs, &result, &align, nq, None);
+        let screened = build_trans_mat(&inputs, &result, &align, nq, count_screen(true, &align));
+        assert_eq!(off_diag(&screened), 3, "only the one-substitution reads");
+        assert!(
+            off_diag(&all) >= 3 + 20,
+            "unscreened counts the unrelated read's mismatches: {}",
+            off_diag(&all)
+        );
+    }
 
     /// Error-model JSONs written before the cap existed have no `wfa_max_edits`
     /// field; `#[serde(default)]` must load them with the cap unset (0).

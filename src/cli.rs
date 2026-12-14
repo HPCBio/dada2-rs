@@ -2071,6 +2071,10 @@ pub struct LearnErrorsArgs {
     #[command(flatten)]
     pub experimental: ExperimentalArgs,
 
+    /// Count a read's transitions only if it passes the k-mer screen to its center (R: all reads)
+    #[arg(long, help_heading = H_EXP)]
+    pub screen_counts: bool,
+
     #[command(flatten)]
     pub indel: LearnIndelArgs,
 }

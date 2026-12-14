@@ -283,6 +283,16 @@ Identical in meaning to [`dada`'s experimental flags](dada.md#experimental):
 `--screen-backend`, `--minimizer-k`, `--minimizer-w`, `--screen-audit`,
 `--wfa-max-edits`, `--end-model`, `--gap-open-p`.
 
+**`--screen-counts`** counts a read's transitions only when it passes the
+k-mer screen (`--kdist-cutoff`, `--kmer-size`) against its own cluster centre.
+By default every read attributed to a cluster is counted, as in R. Each run
+compares all reads to cluster 0 without the screen, so a read far from every
+centre keeps an alignment there; at `--omega-c 0` its mismatches are counted as
+errors. On one MiSeq V4 run those reads, nearly all singletons, carried half
+of the fitted substitutions
+([#440](https://github.com/HPCBio/dada2-rs/issues/440)). The model JSON
+records `"screen_counts": true` when the flag is set.
+
 **`--indel-rates-out`**, **`--indel-history`**, **`--indel-max-iter`** (default
 10), **`--indel-fit-cmd`**, **`--hp-ceiling`**, **`--indel-pair-window`**,
 **`--indel-end-zone`** —
