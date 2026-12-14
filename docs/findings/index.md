@@ -49,7 +49,16 @@ reader benefit. Three homes, and only three:
   one needs a ~25-order relaxation, and all 263 false positives sit ~100 orders
   *below* `omega_a` (median `p_a` 1e-140) — a chimera tail, not marginal calls.
   Closes the question the kdist page parked, and redirects the 4–76 read churn
-  band to a different mechanism. `OMEGA_C` was parked alongside and is still open.
+  band to a different mechanism. `OMEGA_C` is the next page.
+- [OMEGA_C: 1e-40 holds in dada; 0 is the weak point in learn-errors](omega-c-calibration.md)
+  — read-level truth labels on three Zymo mocks put dada's 1e-40 at the knee
+  (0.17% of allele reads lost, about 990 non-allele reads kept out). Fitting
+  `learn-errors` at R's 0 inflates high-quality rates and turns systematic
+  low-quality errors into near-truth ASVs; 1e-80 to 1e-20 is flat. No
+  correction (`OMEGA_C` > 1) biases abundance by taxon. Half of what an
+  OMEGA_C 0 fit counts comes from unrelated singletons in cluster 0, which is
+  compared without the k-mer screen. Includes a check that needs no truth set
+  (low-quality single-substitution births).
 - [`--nbases` and error-model convergence](learn-errors-nbases-convergence.md) —
   **the `1e8` default is inside the noise floor of which samples you drew.** On a
   full MiSeq run, five models fitted at the *same* budget with different sample

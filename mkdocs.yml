@@ -109,6 +109,7 @@ nav:
     - findings/index.md
     - KDIST cutoff decoupling: findings/kdist-cutoff-decoupling.md
     - OMEGA_A calibration on HiFi: findings/omega-a-calibration.md
+    - OMEGA_C calibration: findings/omega-c-calibration.md
     - K-mer screen size: findings/kmer-size-screening.md
     - Minimizers as the screen (experimental): findings/minimizer-screening.md
     - learn-errors --nbases convergence: findings/learn-errors-nbases-convergence.md
