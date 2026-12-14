@@ -12,6 +12,9 @@
 # through learn -> dada-pooled -> merge (paired) -> table -> chimeras, with
 # taxonomy assigned once over both arms' ASVs. dada's own OMEGA_C stays at its
 # default in both arms. The two arms run side by side, half the CPUs each.
+# Each arm also denoises its mocks per sample and measures the cluster-0 share
+# of its substitution tally (run_arm.sh MOCKS, TRACE=1). Steps whose outputs
+# exist are skipped, so a rerun only adds what is new.
 #
 # Usage: sbatch omega_c.slurm.sh DATASET [DATASET ...]
 #   DATASET: agp (PRJEB42056, MiSeq SE 150) | f1000 (MiSeq SOP full run, PE 2x250)
@@ -36,7 +39,7 @@ echo "== dada2-rs $("$BIN" --version) ($(git -C "$REPO" rev-parse --short HEAD))
 for ds in "$@"; do
   OUT=$SLURM_SUBMIT_DIR/$ds
   mkdir -p "$OUT"
-  REV=; MOCKS=; TRUTH=
+  REV=; MOCKS=; TRUTH=; BLANKS=
   case $ds in
     agp)
       A=$P/results/2026-12-13-agp-etoh-105/out
@@ -44,6 +47,7 @@ for ds in "$@"; do
       sed "s#.*#$A/filtered/&.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
       TRUTH=$A/truth150.fa
       MOCKS=$(grep '^Zymo' "$OUT/names.txt" | paste -sd,)
+      BLANKS='^BLANK'
       ;;
     f1000)
       F=$P/data/prepped/MiSeq-F1000/filter
@@ -59,7 +63,7 @@ for ds in "$@"; do
   echo "== $ds: $(wc -l < "$OUT/names.txt") samples $(date +%T)"
   for oc in $ARMS; do
     env B="$BIN" OUT="$OUT/oc$oc" OC="$oc" JOBS="$HALF" NAMES="$OUT/names.txt" FWD="$OUT/fwd.txt" \
-      REV="$REV" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
+      REV="$REV" MOCKS="$MOCKS" TRACE=1 bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
   done
   wait
   cat "$OUT"/arm_oc*.log
@@ -68,14 +72,15 @@ for ds in "$@"; do
   tabs=(); for oc in $ARMS; do tabs+=("$OUT/oc$oc/seqtab.json" "$OUT/oc$oc/seqtab_nochim.json"); done
   python3 "$D/union_fasta.py" "${tabs[@]}" > "$OUT/union.fa"
   echo "union ASVs: $(grep -c '>' "$OUT/union.fa")"
+  [ -s "$OUT/species.json" ] || {
   "$BIN" assign-taxonomy --ref-fasta "$GENUS" --threads "$SLURM_NTASKS" -o "$OUT/tax.json" \
     "$OUT/union.fa" 2> "$OUT/tax.log"
   "$BIN" assign-species --ref-fasta "$SPECIES" -o "$OUT/species.json" "$OUT/tax.json" \
-    2> "$OUT/species.log"
+    2> "$OUT/species.log"; }
 
   echo "== compare $(date +%T)"
   python3 "$D/compare_arms.py" --a "oc0=$OUT/oc0" --b "oc1e-40=$OUT/oc1e-40" --dada2-rs "$BIN" \
-    --taxonomy "$OUT/species.json" --truth "$TRUTH" --mocks "$MOCKS" \
+    --taxonomy "$OUT/species.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
     --tsv-dir "$OUT/compare" --threads "$SLURM_NTASKS" | tee "$OUT/compare.txt"
 done
 echo "== done $(date +%T)"

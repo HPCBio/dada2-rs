@@ -16,7 +16,17 @@ differing only in learn-time OMEGA_C: A (default 0, R learnErrors) and B
   5. Taxonomy (--taxonomy, assigned once over both arms): reads per genus per
      arm; per-sample genus-level Bray-Curtis between arms.
   6. Mocks (--truth, --mocks): TP / near (1-3 edits) / FP ASVs and reads per
-     mock and arm (reference-eval).
+     mock and arm (reference-eval), for the pooled table and, when the arm has
+     one, the per-sample mock table (mocks_ps/). Near and FP reads whose ASV is
+     more abundant in some non-mock sample are flagged as cross-talk: in a
+     pooled run a real strain from another sample can sit 1-3 edits from a
+     mock allele, so "near" is not always an error.
+  0. Models: iterations, slope of log10(err_out) vs Q over Q20-39 against the
+     Phred slope of -0.1, the Q offset from Phred, the B/A rate ratio by Q
+     band, and (cluster0_<dir>.tsv from run_arm.sh TRACE=1) the share of
+     counted substitutions from unrelated cluster-0 members.
+  With --blanks, section 3 also reports how many one-side ASVs (and shared
+  ASVs, as the baseline) have reads in a blank.
 
 Writes a text report to stdout and, with --tsv-dir, one TSV per section.
 
@@ -34,6 +44,7 @@ import os
 import statistics
 import subprocess
 import sys
+import re
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -91,6 +102,40 @@ def edit_class(e):
     return "1" if e == 1 else "2-3" if e <= 3 else "4-10" if e <= 10 else ">10"
 
 
+def model_stats(path, lo=20, hi=39):
+    """(iterations, converged, median slope, median Q offset, err_out) of a learn-errors JSON."""
+    with open(path) as fh:
+        d = json.load(fh)
+    e = d["err_out"]
+    hi = min(hi, len(e[0]) - 1)
+    xs = list(range(lo, hi + 1))
+    sl, off = [], []
+    for i in range(16):
+        if i in (0, 5, 10, 15):
+            continue
+        ys = [math.log10(max(e[i][x], 1e-12)) for x in xs]
+        mx, my = statistics.mean(xs), statistics.mean(ys)
+        sl.append(sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs))
+        off.append(statistics.mean(x + 10 * math.log10(3 * max(e[i][x], 1e-12)) for x in xs))
+    return d.get("iterations"), d.get("converged"), statistics.median(sl), statistics.median(off), e
+
+
+def cluster0_summary(path):
+    """{unrelated, boundary, attributed: share of counted subs} from cluster0_share.py TSV."""
+    acc = collections.Counter()
+    with open(path) as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            subs = int(r["subs"])
+            if r["p"] == "p>=1e-40":
+                acc["attributed"] += subs
+            elif r["cluster"] == "cluster0" and r["screen"] == "fail":
+                acc["unrelated"] += subs
+            else:
+                acc["boundary"] += subs
+    tot = sum(acc.values()) or 1
+    return {k: acc[k] / tot for k in ("unrelated", "boundary", "attributed")}
+
+
 def bray_curtis(a, b):
     keys = set(a) | set(b)
     num = sum(abs(a.get(k, 0) - b.get(k, 0)) for k in keys)
@@ -122,6 +167,7 @@ def main():
     ap.add_argument("--taxonomy", help="assign-taxonomy/assign-species JSON over both arms")
     ap.add_argument("--truth")
     ap.add_argument("--mocks", default="", help="comma-separated mock sample names")
+    ap.add_argument("--blanks", help="regex matching blank sample names")
     ap.add_argument("--tsv-dir")
     ap.add_argument("--threads", type=int, default=4)
     args = ap.parse_args()
@@ -140,6 +186,31 @@ def main():
             t = r["taxonomy"]
             tax[r["sequence"]] = (t[gi] if gi < len(t) and t[gi] else
                                   "unassigned:" + next((x for x in reversed(t[:gi]) if x), "NA"))
+
+    rep.section("0. Models")
+    print(f"{'model':16}{'iter':>5}{'conv':>6}{'slope Q20-39':>14}{'Q offset':>10}   B/A rate ratio by Q band")
+    for dr in ("fwd", "rev"):
+        pa, pb = os.path.join(da, f"err_{dr}.json"), os.path.join(db, f"err_{dr}.json")
+        if not (os.path.exists(pa) and os.path.exists(pb)):
+            continue
+        ma, mb = model_stats(pa), model_stats(pb)
+        bands = []
+        for lo, hi in ((0, 19), (20, 29), (30, 34), (35, 45)):
+            r = [mb[4][i][x] / ma[4][i][x] for i in range(16) if i not in (0, 5, 10, 15)
+                 for x in range(lo, min(hi, len(ma[4][0]) - 1) + 1) if ma[4][i][x] > 0 and mb[4][i][x] > 0]
+            if r:
+                bands.append(f"Q{lo}-{hi}: {math.exp(statistics.mean(map(math.log, r))):.2f}x")
+        for lab, m in ((la, ma), (lb, mb)):
+            print(f"{lab + ' ' + dr:16}{m[0]!s:>5}{m[1]!s:>6}{m[2]:>14.3f}{m[3]:>10.1f}"
+                  + ("   " + "; ".join(bands) if lab == lb else ""))
+        for lab, d in ((la, da), (lb, db)):
+            c0 = os.path.join(d, f"cluster0_{dr}.tsv")
+            if os.path.exists(c0):
+                c = cluster0_summary(c0)
+                print(f"   {lab} {dr}: substitutions an OMEGA_C 0 count would take, under this model: "
+                      f"unrelated cluster-0 {c['unrelated']:.1%}, boundary {c['boundary']:.1%}, "
+                      f"attributed {c['attributed']:.1%}")
+    blank_re = re.compile(args.blanks) if args.blanks else None
 
     for stage, fname in (("before chimera removal", "seqtab.json"), ("final (chimera-filtered)", "seqtab_nochim.json")):
         ta, tb = table(os.path.join(da, fname)), table(os.path.join(db, fname))
@@ -211,6 +282,20 @@ def main():
                   f"{q([s[x] for x in o])}; prevalence (samples) {q([prev[lab][x] for x in o])}")
             print("   edits to nearest shared ASV (ASVs / reads): "
                   + ", ".join(f"{k} {cls[k]}/{clsr[k]}" for k in ("1", "2-3", "4-10", ">10", "none") if cls[k]))
+            if blank_re:
+                t_ = ta if lab == la else tb
+                blanks = [smp for smp in t_ if blank_re.search(smp)]
+
+                def inblank(xs):
+                    xs = list(xs)
+                    hit = [x for x in xs if any(t_[b].get(x) for b in blanks)]
+                    br = sum(t_[b].get(x, 0) for b in blanks for x in xs)
+                    tot_ = sum(s[x] for x in xs) or 1
+                    return len(hit), len(xs), br / tot_
+                h, n, f = inblank(o)
+                hs, ns, fs = inblank(shared)
+                print(f"   in blanks ({len(blanks)} samples): {h}/{n} ASVs ({h / max(1, n):.1%}), "
+                      f"{f:.2%} of their reads; shared ASVs: {hs}/{ns} ({hs / max(1, ns):.1%}), {fs:.2%}")
             if bim:
                 inpre = [x for x in o if x in bim[other]]
                 print(f"   present in the other arm before chimera removal (removed there as bimera): "
@@ -269,23 +354,43 @@ def main():
             for line in fh:
                 if not line.startswith(">"):
                     truth.append(line.strip().upper())
+        print("near = 1-3 edits from a truth allele; xt = reads of near/FP ASVs that are more abundant in some")
+        print("non-mock sample of the same arm's pooled table (cross-talk candidates)")
         rows = []
-        print(f"{'mock':12}{'arm':10}{'reads':>8}{'ASVs':>6}{'TP':>4}{'near':>6}{'FP':>5}{'TP reads':>10}{'near reads':>12}{'FP reads':>10}")
-        for m in mocks:
-            for lab, d in ((la, da), (lb, db)):
-                row = table(os.path.join(d, "seqtab_nochim.json")).get(m, {})
-                ed = ref_eval(args.dada2_rs, set(row), set(truth), args.threads, f"mock_{m}_{lab}", work)
-                c, r = collections.Counter(), collections.Counter()
-                for s, n in row.items():
-                    e = ed.get(s)
-                    k = "TP" if e == 0 else "near" if e is not None and e <= 3 else "FP"
-                    c[k] += 1
-                    r[k] += n
-                tot = sum(r.values()) or 1
-                print(f"{m:12}{lab:10}{tot:>8}{len(row):>6}{c['TP']:>4}{c['near']:>6}{c['FP']:>5}"
-                      f"{r['TP'] / tot:>10.2%}{r['near'] / tot:>12.2%}{r['FP'] / tot:>10.2%}")
-                rows.append([m, lab, tot, len(row), c["TP"], c["near"], c["FP"], r["TP"], r["near"], r["FP"]])
-        rep.tsv("mocks.tsv", ["mock", "arm", "reads", "asvs", "tp", "near", "fp", "tp_reads", "near_reads", "fp_reads"], rows)
+        print(f"{'mock':12}{'arm':10}{'table':>11}{'reads':>8}{'ASVs':>6}{'TP':>4}{'near':>6}{'FP':>5}"
+              f"{'TP reads':>10}{'near reads':>12}{'(xt)':>8}{'FP reads':>10}{'(xt)':>8}")
+        for lab, d in ((la, da), (lb, db)):
+            pooled = table(os.path.join(d, "seqtab_nochim.json"))
+            other_max = collections.Counter()
+            for smp, row in pooled.items():
+                if smp in mocks:
+                    continue
+                for x, n in row.items():
+                    other_max[x] = max(other_max[x], n)
+            kinds = [("pooled", pooled)]
+            ps = os.path.join(d, "mocks_ps", "seqtab_nochim.json")
+            if os.path.exists(ps):
+                kinds.append(("per-sample", table(ps)))
+            for m in mocks:
+                for kind, t_ in kinds:
+                    row = t_.get(m, {})
+                    ed = ref_eval(args.dada2_rs, set(row), set(truth), args.threads, f"mock_{m}_{lab}_{kind}", work)
+                    c, r, xt = collections.Counter(), collections.Counter(), collections.Counter()
+                    for x, n in row.items():
+                        e = ed.get(x)
+                        k = "TP" if e == 0 else "near" if e is not None and e <= 3 else "FP"
+                        c[k] += 1
+                        r[k] += n
+                        if k != "TP" and other_max[x] > n:
+                            xt[k] += n
+                    tot = sum(r.values()) or 1
+                    print(f"{m:12}{lab:10}{kind:>11}{tot:>8}{len(row):>6}{c['TP']:>4}{c['near']:>6}{c['FP']:>5}"
+                          f"{r['TP'] / tot:>10.2%}{r['near'] / tot:>12.2%}{xt['near'] / tot:>8.2%}"
+                          f"{r['FP'] / tot:>10.2%}{xt['FP'] / tot:>8.2%}")
+                    rows.append([m, lab, kind, tot, len(row), c["TP"], c["near"], c["FP"], r["TP"], r["near"],
+                                 xt["near"], r["FP"], xt["FP"]])
+        rep.tsv("mocks.tsv", ["mock", "arm", "table", "reads", "asvs", "tp", "near", "fp", "tp_reads",
+                              "near_reads", "near_xtalk_reads", "fp_reads", "fp_xtalk_reads"], rows)
 
 
 if __name__ == "__main__":
