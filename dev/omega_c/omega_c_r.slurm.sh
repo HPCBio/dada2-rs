@@ -16,7 +16,7 @@
 #   R 0 vs R 1e-40 (compare_arms.py -> DATASET/compare_R.txt) and
 #   each R arm vs the dada2-rs arm (tables + err_out -> DATASET/r_vs_rs.txt).
 #
-# Usage: sbatch omega_c_r.slurm.sh DATASET [DATASET ...]   (agp | f1000)
+# Usage: sbatch omega_c_r.slurm.sh DATASET [DATASET ...]   (agp | f1000 | sq2e | revio)
 set -euo pipefail
 export LC_ALL=C
 P=/home/groups/hpcbio/projects/hpcbio/2026-04-14-dada2-rs
@@ -43,6 +43,11 @@ for ds in "$@"; do
          TRUTH=$P/results/2026-12-13-agp-etoh-105/out/truth150.fa; REVARG=() ;;
     f1000) MOCKS=Mock_S280,Mock2_S366; BLANKS=
            TRUTH=$P/data/F1000-Mothur-Data/truth/hmp_mock_v4.fa; REVARG=("rev=$OUT/rev.txt") ;;
+    sq2e|revio) MOCKS=$(paste -sd, "$OUT/names.txt"); BLANKS=
+           TRUTH=$SLURM_SUBMIT_DIR/msa1003_truth.fa
+           REVARG=("band=32" "min_fold=3.5")
+           if [ "$ds" = sq2e ]; then REVARG+=("errfun=pacbio")
+           else REVARG+=("errfun=binned-qual" "binned_quals=3,10,17,22,27,35,40"); fi ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
   echo "== $ds $(date +%T)"

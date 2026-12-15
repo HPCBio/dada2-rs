@@ -360,6 +360,12 @@ def main():
         print("near = 1-3 edits from a truth allele; xt = reads of near/FP ASVs that are more abundant in some")
         print("non-mock sample of the same arm's pooled table (cross-talk candidates)")
         rows = []
+        agg = collections.defaultdict(collections.Counter)
+        found = collections.defaultdict(set)
+        per_mock_near = collections.defaultdict(list)
+        verbose = len(mocks) <= 12
+        if not verbose:
+            print(f"({len(mocks)} mocks: per-mock rows in mocks.tsv; aggregate below)")
         print(f"{'mock':12}{'arm':10}{'table':>11}{'reads':>8}{'ASVs':>6}{'TP':>4}{'near':>6}{'FP':>5}"
               f"{'TP reads':>10}{'near reads':>12}{'(xt)':>8}{'FP reads':>10}{'(xt)':>8}")
         for lab, d in ((la, da), (lb, db)):
@@ -387,11 +393,31 @@ def main():
                         if k != "TP" and other_max[x] > n:
                             xt[k] += n
                     tot = sum(r.values()) or 1
+                    a_ = agg[lab, kind]
+                    a_.update({"mocks": 1, "reads": sum(r.values()), "asvs": len(row), "tp": c["TP"],
+                               "near": c["near"], "fp": c["FP"], "tp_reads": r["TP"], "near_reads": r["near"],
+                               "near_xt": xt["near"], "fp_reads": r["FP"], "fp_xt": xt["FP"]})
+                    found[lab, kind].update(x for x in row if ed.get(x) == 0)
+                    per_mock_near[lab, kind].append(r["near"] / tot)
+                    if not verbose:
+                        rows.append([m, lab, kind, tot, len(row), c["TP"], c["near"], c["FP"], r["TP"], r["near"],
+                                     xt["near"], r["FP"], xt["FP"]])
+                        continue
                     print(f"{m:12}{lab:10}{kind:>11}{tot:>8}{len(row):>6}{c['TP']:>4}{c['near']:>6}{c['FP']:>5}"
                           f"{r['TP'] / tot:>10.2%}{r['near'] / tot:>12.2%}{xt['near'] / tot:>8.2%}"
                           f"{r['FP'] / tot:>10.2%}{xt['FP'] / tot:>8.2%}")
                     rows.append([m, lab, kind, tot, len(row), c["TP"], c["near"], c["FP"], r["TP"], r["near"],
                                  xt["near"], r["FP"], xt["FP"]])
+        print(f"\nall mocks: {'arm':10}{'table':>11}{'reads':>10}{'mean ASVs':>10}{'truth found':>12}"
+              f"{'TP reads':>10}{'near reads':>11}{'(xt)':>7}{'FP reads':>9}{'(xt)':>7}{'near/mock med/90%':>19}")
+        for (lab, kind), a_ in agg.items():
+            R_ = a_["reads"] or 1
+            nm = sorted(per_mock_near[lab, kind])
+            print(f"{'':11}{lab:10}{kind:>11}{a_['reads']:>10}{a_['asvs'] / a_['mocks']:>10.1f}"
+                  f"{len(found[lab, kind]):>7}/{len(set(truth)):<4}{a_['tp_reads'] / R_:>10.2%}"
+                  f"{a_['near_reads'] / R_:>11.2%}{a_['near_xt'] / R_:>7.2%}{a_['fp_reads'] / R_:>9.2%}"
+                  f"{a_['fp_xt'] / R_:>7.2%}{statistics.median(nm):>11.2%} /"
+                  f"{nm[min(len(nm) - 1, math.ceil(0.9 * (len(nm) - 1)))]:>6.2%}")
         rep.tsv("mocks.tsv", ["mock", "arm", "table", "reads", "asvs", "tp", "near", "fp", "tp_reads",
                               "near_reads", "near_xtalk_reads", "fp_reads", "fp_xtalk_reads"], rows)
 

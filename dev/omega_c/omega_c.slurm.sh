@@ -18,6 +18,8 @@
 #
 # Usage: sbatch omega_c.slurm.sh DATASET [DATASET ...]
 #   DATASET: agp (PRJEB42056, MiSeq SE 150) | f1000 (MiSeq SOP full run, PE 2x250)
+#            sq2e | revio (ATCC MSA-1003 Kinnex, 96 mocks, PacBio HiFi Sequel IIe /
+#            Revio binned; k 5 and band 32 so the R side matches)
 set -euo pipefail
 export LC_ALL=C
 P=/home/groups/hpcbio/projects/hpcbio/2026-04-14-dada2-rs
@@ -39,7 +41,7 @@ echo "== dada2-rs $("$BIN" --version) ($(git -C "$REPO" rev-parse --short HEAD))
 for ds in "$@"; do
   OUT=$SLURM_SUBMIT_DIR/$ds
   mkdir -p "$OUT"
-  REV=; MOCKS=; TRUTH=; BLANKS=
+  REV=; MOCKS=; TRUTH=; BLANKS=; LEARN_ARGS=; DADA_ARGS=; CHIM_ARGS=
   case $ds in
     agp)
       A=$P/results/2026-12-13-agp-etoh-105/out
@@ -58,12 +60,24 @@ for ds in "$@"; do
       TRUTH=$P/data/F1000-Mothur-Data/truth/hmp_mock_v4.fa
       MOCKS=Mock_S280,Mock2_S366
       ;;
+    sq2e|revio)
+      [ "$ds" = sq2e ] && F=$P/data/prepped/PacBio-Mock-SQIIe/filter || F=$P/data/prepped/PacBio-Mock-Revio/filter
+      ls "$F"/*.fastq.gz | sed 's#.*/##; s/\.fastq\.gz$//' > "$OUT/names.txt"
+      sed "s#.*#$F/&.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
+      TRUTH=$SLURM_SUBMIT_DIR/msa1003_truth.fa
+      MOCKS=$(paste -sd, "$OUT/names.txt")
+      if [ "$ds" = sq2e ]; then LEARN_ARGS="--errfun pacbio --band 32"
+      else LEARN_ARGS="--errfun binned-qual --binned-quals 3,10,17,22,27,35,40 --band 32"; fi
+      DADA_ARGS="--band 32"
+      CHIM_ARGS="--min-fold-parent-over-abundance 3.5"
+      ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
   echo "== $ds: $(wc -l < "$OUT/names.txt") samples $(date +%T)"
   for oc in $ARMS; do
     env B="$BIN" OUT="$OUT/oc$oc" OC="$oc" JOBS="$HALF" NAMES="$OUT/names.txt" FWD="$OUT/fwd.txt" \
-      REV="$REV" MOCKS="$MOCKS" TRACE=1 bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
+      REV="$REV" MOCKS="$MOCKS" TRACE=1 LEARN_ARGS="$LEARN_ARGS" DADA_ARGS="$DADA_ARGS" \
+      CHIM_ARGS="$CHIM_ARGS" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
   done
   wait
   cat "$OUT"/arm_oc*.log

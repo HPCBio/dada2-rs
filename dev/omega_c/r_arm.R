@@ -13,6 +13,8 @@
 # Usage (key=value):
 #   Rscript r_arm.R oc=1e-40 out=DIR threads=12 names=names.txt fwd=fwd.txt [rev=rev.txt]
 #     names/fwd/rev: one sample name / FASTQ path per line, same order
+#   Optional: errfun=loess|pacbio|binned-qual binned_quals=3,10,... band=32
+#             min_fold=3.5 (removeBimeraDenovo minFoldParentOverAbundance)
 #
 # DADA2 is by Benjamin Callahan et al.; every step here calls R DADA2 as the
 # reference implementation.
@@ -31,6 +33,14 @@ mt <- if (threads > 1) threads else FALSE
 nm <- readLines(kv$names)
 fwd <- setNames(readLines(kv$fwd), nm)
 rev <- if (is.null(kv$rev)) NULL else setNames(readLines(kv$rev), nm)
+errfun <- switch(if (is.null(kv$errfun)) "loess" else kv$errfun,
+  loess = loessErrfun,
+  pacbio = PacBioErrfun,
+  "binned-qual" = makeBinnedQualErrfun(as.numeric(strsplit(kv$binned_quals, ",")[[1]])),
+  stop("errfun must be loess, pacbio or binned-qual"))
+band <- if (is.null(kv$band)) 16 else as.numeric(kv$band)
+# NULL keeps R's own removeBimeraDenovo default
+min_fold <- if (is.null(kv$min_fold)) NULL else as.numeric(kv$min_fold)
 dir.create(out, showWarnings = FALSE, recursive = TRUE)
 step <- function(name, expr) {
   t0 <- Sys.time()
@@ -41,19 +51,24 @@ step <- function(name, expr) {
 }
 cat(R.version.string, "| dada2", as.character(packageVersion("dada2")), "| OMEGA_C", oc, "\n")
 
-errF <- step("learnErrors fwd", learnErrors(fwd, OMEGA_C = oc, multithread = mt))
+cat("errfun", if (is.null(kv$errfun)) "loess" else kv$errfun, "| BAND_SIZE", band, "| minFold", if (is.null(min_fold)) "default" else min_fold, "\n")
+errF <- step("learnErrors fwd", learnErrors(fwd, OMEGA_C = oc, errorEstimationFunction = errfun,
+                                            BAND_SIZE = band, multithread = mt))
 saveRDS(errF, file.path(out, "errF.rds"))
-ddF <- step("dada fwd", dada(fwd, err = errF, pool = TRUE, multithread = mt))
+ddF <- step("dada fwd", dada(fwd, err = errF, pool = TRUE, BAND_SIZE = band, multithread = mt))
 if (!is.null(rev)) {
-  errR <- step("learnErrors rev", learnErrors(rev, OMEGA_C = oc, multithread = mt))
+  errR <- step("learnErrors rev", learnErrors(rev, OMEGA_C = oc, errorEstimationFunction = errfun,
+                                              BAND_SIZE = band, multithread = mt))
   saveRDS(errR, file.path(out, "errR.rds"))
-  ddR <- step("dada rev", dada(rev, err = errR, pool = TRUE, multithread = mt))
+  ddR <- step("dada rev", dada(rev, err = errR, pool = TRUE, BAND_SIZE = band, multithread = mt))
   mg <- step("mergePairs", mergePairs(ddF, fwd, ddR, rev))
   st <- makeSequenceTable(mg)
 } else {
   st <- makeSequenceTable(ddF)
 }
-nc <- step("removeBimeraDenovo", removeBimeraDenovo(st, method = "consensus", multithread = mt))
+chim_args <- list(st, method = "consensus", multithread = mt)
+if (!is.null(min_fold)) chim_args$minFoldParentOverAbundance <- min_fold
+nc <- step("removeBimeraDenovo", do.call(removeBimeraDenovo, chim_args))
 
 long <- function(m, path) {
   i <- which(m > 0, arr.ind = TRUE)

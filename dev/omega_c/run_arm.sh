@@ -30,6 +30,7 @@
 #   LEARN_ARGS extra learn-errors flags (e.g. PacBio errfun, band, k)
 #   DADA_ARGS  extra dada-pooled / dada flags
 #   MERGE_ARGS extra merge-pairs flags
+#   CHIM_ARGS  extra remove-bimera-denovo flags
 set -euo pipefail
 : "${B:?}" "${OUT:?}" "${OC:?}" "${JOBS:?}" "${NAMES:?}" "${FWD:?}"
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -88,7 +89,8 @@ to_table() {
         tables=("${jf[@]}")
     fi
     "$B" make-sequence-table "${tables[@]}" -o "$dst/seqtab.json" 2> "$dst/table.log"
-    "$B" remove-bimera-denovo "$dst/seqtab.json" --method consensus --threads "$JOBS" \
+    # shellcheck disable=SC2086
+    "$B" remove-bimera-denovo "$dst/seqtab.json" --method consensus --threads "$JOBS" ${CHIM_ARGS:-} \
         -o "$dst/seqtab_nochim.json" 2> "$dst/bimera.log"
 }
 
