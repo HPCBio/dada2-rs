@@ -283,17 +283,6 @@ fn learn_and_write(
         err_out: Vec<Vec<f64>>,
     }
 
-    fn flat_to_rows_u32(flat: &[u32], nq: usize) -> Vec<Vec<u32>> {
-        (0..16)
-            .map(|r| flat[r * nq..(r + 1) * nq].to_vec())
-            .collect()
-    }
-    fn flat_to_rows_f64(flat: &[f64], nq: usize) -> Vec<Vec<f64>> {
-        (0..16)
-            .map(|r| flat[r * nq..(r + 1) * nq].to_vec())
-            .collect()
-    }
-
     let out = LearnErrorsOutput {
         nq: result.nq,
         converged: result.converged,
@@ -301,9 +290,9 @@ fn learn_and_write(
         iterations: result.iterations,
         params: params_snapshot,
         input_quality,
-        trans: flat_to_rows_u32(&result.trans, result.nq),
-        err_in: flat_to_rows_f64(&result.err_in, result.nq),
-        err_out: flat_to_rows_f64(&result.err_out, result.nq),
+        trans: learn_errors::matrix_rows(&result.trans, result.nq),
+        err_in: learn_errors::matrix_rows(&result.err_in, result.nq),
+        err_out: learn_errors::matrix_rows(&result.err_out, result.nq),
     };
 
     let tagged = Tagged::new(tag, out);

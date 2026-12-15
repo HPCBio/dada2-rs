@@ -592,7 +592,7 @@ pub struct ErrModelFitArgs {
 /// Per-iteration diagnostics shared by `learn-errors` and `errors-from-sample`.
 #[derive(Args)]
 pub struct LearnDiagArgs {
-    /// Directory for per-iteration cluster diagnostics (iter_NNN.json)
+    /// Directory for per-iteration cluster diagnostics and models (iter_NNN.json)
     #[arg(long, help_heading = H_DIAG)]
     pub diag_dir: Option<PathBuf>,
 

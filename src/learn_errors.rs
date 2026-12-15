@@ -894,13 +894,24 @@ struct SampleIterDiag {
     nshroud: u64,
 }
 
-/// Written to `<diag_dir>/iter_NNN.json` after each full iteration.
+/// Written to `<diag_dir>/iter_NNN.json` after each full iteration. The three
+/// matrices have the same shape and meaning as in the final model JSON, so one
+/// iteration can be read or plotted as a model.
 #[derive(Serialize)]
 struct IterDiag {
     iter: usize,
     converged: bool,
     max_delta: f64,
     samples: Vec<SampleIterDiag>,
+    nq: usize,
+    trans: Vec<Vec<u32>>,
+    err_in: Vec<Vec<f64>>,
+    err_out: Vec<Vec<f64>>,
+}
+
+/// Splits a flat 16 × nq matrix into its 16 rows (ref_nt * 4 + query_nt).
+pub fn matrix_rows<T: Copy>(flat: &[T], nq: usize) -> Vec<Vec<T>> {
+    flat.chunks(nq).map(<[T]>::to_vec).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1191,10 @@ pub fn learn_errors(
                 converged: iter_converged,
                 max_delta,
                 samples: sample_diags,
+                nq,
+                trans: matrix_rows(&acc_trans, nq),
+                err_in: matrix_rows(&err, nq),
+                err_out: matrix_rows(&new_err, nq),
             };
             let path = dir.join(format!("iter_{:03}.json", iter + 1));
             let json = serde_json::to_string_pretty(&diag).map_err(io::Error::other)?;

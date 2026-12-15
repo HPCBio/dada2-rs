@@ -99,6 +99,33 @@ visually prominent low-mass points carry almost no weight in the fit. On a
 binned dataset the unweighted plot invites you to worry about points the model
 barely sees.
 
+### Comparing models
+
+Given two or more models as `LABEL=model.json`, the script draws each model's
+fit in its own colour over one model's observed points (`--points-from LABEL`,
+default the first). Use it for two error functions or two `learn-errors`
+settings on the same data, or for two iterations of one fit: each
+`iter_NNN.json` that `learn-errors --diag-dir` writes is a model too. The
+nominal (`err_in`) line is drawn for a single model only.
+
+```bash
+Rscript scripts/plot_errors.R --out cmp.pdf --calibration cal.pdf \
+  --label-sep / --legend-titles "OMEGA_C,errfun" \
+  "oc0/binned=oc0/err.json" "oc1e-40/binned=oc1e-40/err.json" \
+  "oc0/loess=oc0_lm/err.json" "oc1e-40/loess=oc1e-40_lm/err.json"
+```
+
+`--label-sep` splits each label into a colour part and a line-type part, so two
+factors can be read at once.
+
+`--calibration FILE` works with one model or several. It plots expected ÷
+observed substitutions for each transition and quality score, each model
+against its own counts. Expected is the fitted rate times the bases at that
+quality score. The caption gives the ratio over all substitutions. On binned
+qualities the rate plot cannot show whether a fit matches the quality score
+that holds most of the data, because that point lies under the line. The
+calibration plot shows it as one large point and how far it is from 1.
+
 Other options: `--out`, `--width`, `--height`, `--title`, and `--nti` / `--ntj`
 to restrict which from/to nucleotides are drawn. `--help` lists the full set.
 
