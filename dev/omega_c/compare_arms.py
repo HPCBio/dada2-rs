@@ -52,7 +52,10 @@ from compare_asvs import load_run, sample_of, seq_of  # noqa: E402
 
 
 def table(path):
-    """{sample: {seq: count}} from a seqtab JSON."""
+    """{sample: {seq: count}} from a seqtab JSON, or from the R long table
+    (r_arm.R) of the same stem when the JSON is absent."""
+    if not os.path.exists(path) and path.endswith(".json"):
+        path = path[:-len(".json")] + ".csv.gz"
     acc, _ = load_run(path, per_sample=True)
     t = collections.defaultdict(dict)
     for k, c in acc.items():
