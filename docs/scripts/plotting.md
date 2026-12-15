@@ -130,6 +130,35 @@ Other options: `--out`, `--width`, `--height`, `--title`, and `--nti` / `--ntj`
 to restrict which from/to nucleotides are drawn. `--help` lists the full set.
 
 
+## `plot_error_iterations.R`
+
+How a `learn-errors` fit changes from one self-consistency iteration to the
+next, from the `iter_NNN.json` files of
+[`--diag-dir`](../commands/learn-errors.md#diagnostics). Late iterations move
+the rates by 0.01–1%, which a `plotErrors()`-style log axis cannot show, so the
+script plots the changes:
+
+- **heatmap** — one panel per transition, iterations down and quality scores
+  across, coloured by each fitted rate's percent difference from the last
+  iteration (`--clip`, default ±1%). An oscillating fit shows as stripes that
+  alternate in sign from row to row.
+- **trace** — per iteration, the largest change in any rate and the mean
+  change weighted by bases, on a log axis. A fit that has stopped improving
+  levels off instead of falling. `--mark` (default 10, R's `MAX_CONSIST`)
+  draws a line at the iteration limit a production run used.
+
+The subtitle says how the loop ended: a fixed point, a cycle and its length,
+or the iteration limit. Quality scores with no observed bases are left out.
+
+```bash
+dada2-rs learn-errors reads/*.fastq.gz --max-consist 30 --diag-dir diag/ -o err.json
+Rscript scripts/plot_error_iterations.R diag/ iterations.pdf
+```
+
+A PDF gets both plots, one per page; other formats write
+`<stem>_heatmap.<ext>` and `<stem>_trace.<ext>`. Any single iteration file is
+also a model for [`plot_errors.R`](#plot_errorsr).
+
 ## `plot_indel_errors.R`
 
 The indel counterpart of `plot_errors.R`, for the experimental indel-aware λ

@@ -259,7 +259,9 @@ to 9 (smallest). See [compressed output](index.md#compressed-output).
 per sample for that iteration, plus that iteration's `trans`, `err_in` and
 `err_out` in the same layout as the model JSON. The model JSON keeps only the
 last iteration, so these files are where a fit that cycles without converging
-can be followed; `scripts/plot_errors.R` plots any of them. Created if absent.
+can be followed: `scripts/plot_error_iterations.R` plots the change from one
+iteration to the next, and `scripts/plot_errors.R` plots any one of them.
+Created if absent.
 
 **`--cluster-trace-dir`** — directory for full per-iteration cluster traces
 (`cluster_iter_NNN_sample_NNN.json`). Each file describes the full cluster

@@ -18,6 +18,10 @@ minor versions may carry breaking changes).
   (`--points-from`, `--label-sep`, `--legend-titles`). `--calibration FILE`
   adds a plot of expected / observed substitutions by transition and quality
   score, per model. One model plots as before.
+- `scripts/plot_error_iterations.R` plots how a `learn-errors` fit changes
+  between iterations, from `--diag-dir`: a heatmap of each rate against the
+  last iteration, and the change per iteration. The subtitle says whether the
+  loop ended at a fixed point, in a cycle (and its length) or at the limit.
 
 ## [0.6.0] - 2026-12-11
 
