@@ -48,6 +48,8 @@ for ds in "$@"; do
            REVARG=("band=32" "min_fold=3.5")
            if [ "$ds" = sq2e ]; then REVARG+=("errfun=pacbio")
            else REVARG+=("errfun=binned-qual" "binned_quals=3,10,17,22,27,35,40"); fi ;;
+    nova) MOCKS=; BLANKS=; TRUTH=
+          REVARG=("rev=$OUT/rev.txt" "errfun=binned-qual" "binned_quals=2,11,25,37") ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
   echo "== $ds $(date +%T)"
@@ -64,7 +66,7 @@ for ds in "$@"; do
   for oc in $ARMS; do echo "-- R oc$oc"; grep -v "^Sample\|^ *$\|^\.*$\|Initializing\|selfConsist\|Convergence\|total bases" "$OUT/R_oc$oc/r_arm.log"; done
 
   python3 "$D/compare_arms.py" --a "R0=$OUT/R_oc0" --b "R1e-40=$OUT/R_oc1e-40" --dada2-rs "$BIN" \
-    --taxonomy "$OUT/taxonomy.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
+    --taxonomy "$OUT/taxonomy.json" ${TRUTH:+--truth "$TRUTH"} ${MOCKS:+--mocks "$MOCKS"} ${BLANKS:+--blanks "$BLANKS"} \
     --tsv-dir "$OUT/compare_R" --threads "$SLURM_NTASKS" > "$OUT/compare_R.txt"
   {
     for oc in $ARMS; do

@@ -81,6 +81,16 @@ for ds in "$@"; do
         KMER=7; LEARN_ARGS="$LEARN_ARGS --kmer-size 7"; DADA_ARGS="$DADA_ARGS --kmer-size 7" ;;
       esac
       ;;
+    nova)
+      # PRJNA1504839 soil 16S V3V4, NovaSeq 6000 binned Q; reads filtered for #142
+      # (cutadapt-16S/corrected, truncLen 229/226); no mock, no blanks
+      F=$P/results/2026-10-11-issue-142/novaseq16S/filtered
+      ls "$F"/*F.fastq.gz | sed 's#.*/##; s/F\.fastq\.gz$//' > "$OUT/names.txt"
+      sed "s#.*#$F/&F.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
+      sed "s#.*#$F/&R.fastq.gz#" "$OUT/names.txt" > "$OUT/rev.txt"
+      REV=$OUT/rev.txt
+      LEARN_ARGS="--errfun binned-qual --binned-quals 2,11,25,37"
+      ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
   echo "== $ds: $(wc -l < "$OUT/names.txt") samples $(date +%T)"
@@ -106,7 +116,7 @@ for ds in "$@"; do
 
   echo "== compare $(date +%T)"
   python3 "$D/compare_arms.py" --a "oc0=$OUT/oc0" --b "oc1e-40=$OUT/oc1e-40" --dada2-rs "$BIN" \
-    --taxonomy "$OUT/taxonomy.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
+    --taxonomy "$OUT/taxonomy.json" ${TRUTH:+--truth "$TRUTH"} ${MOCKS:+--mocks "$MOCKS"} ${BLANKS:+--blanks "$BLANKS"} \
     --tsv-dir "$OUT/compare" --threads "$SLURM_NTASKS" | tee "$OUT/compare.txt"
 done
 echo "== done $(date +%T)"
