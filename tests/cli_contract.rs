@@ -681,3 +681,52 @@ fn primer_summary_paired_and_single() {
     let err = run_expect_err(&["primer-summary", "--fwd", r1.to_str().unwrap()]);
     assert!(err.contains("no primers"), "{err}");
 }
+
+/// Each `--diag-dir` iteration carries the model matrices, and the last one
+/// is the model `learn-errors` writes.
+#[test]
+fn learn_errors_diag_dir_holds_each_iteration_model() {
+    let dir = scratch("diag_iter");
+    let diag = dir.join("diag");
+    let err = dir.join("err.json");
+    run(&[
+        "learn-errors",
+        fixture("sam1F.fastq.gz").to_str().unwrap(),
+        "--threads",
+        "2",
+        "--diag-dir",
+        diag.to_str().unwrap(),
+        "-o",
+        err.to_str().unwrap(),
+    ]);
+    let load = |p: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let model = load(&err);
+    let n = model["iterations"].as_u64().unwrap();
+    let nq = model["nq"].as_u64().unwrap() as usize;
+    for i in 1..=n {
+        let it = load(&diag.join(format!("iter_{i:03}.json")));
+        assert_eq!(it["nq"].as_u64().unwrap() as usize, nq);
+        for key in ["trans", "err_in", "err_out"] {
+            let rows = it[key].as_array().unwrap();
+            assert_eq!(rows.len(), 16, "iter {i} {key}");
+            assert!(rows.iter().all(|r| r.as_array().unwrap().len() == nq));
+        }
+    }
+    // Each iteration's input is the previous iteration's fit.
+    for i in 2..=n {
+        let prev = load(&diag.join(format!("iter_{:03}.json", i - 1)));
+        let it = load(&diag.join(format!("iter_{i:03}.json")));
+        assert_eq!(it["err_in"], prev["err_out"], "iter {i} err_in");
+    }
+    let first = load(&diag.join("iter_001.json"));
+    assert_ne!(
+        first["err_in"], first["err_out"],
+        "iter 1 input is the initial model"
+    );
+    let last = load(&diag.join(format!("iter_{n:03}.json")));
+    for key in ["trans", "err_in", "err_out"] {
+        assert_eq!(last[key], model[key], "last iteration {key} != final model");
+    }
+}
