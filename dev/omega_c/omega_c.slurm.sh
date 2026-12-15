@@ -25,7 +25,11 @@ export LC_ALL=C
 P=/home/groups/hpcbio/projects/hpcbio/2026-04-14-dada2-rs
 REPO=$SLURM_SUBMIT_DIR/dada2-rs
 SILVA=/home/groups/hpcbio/data/dada2/SILVA138
+# Short amplicons: genus training set, then assign-species (exact match).
+# Full-length 16S: the species-rank training set alone; assign-species is
+# for short amplicons such as V4.
 GENUS=$SILVA/silva_nr99_v138.2_toGenus_trainset.fa.gz
+TOSPECIES=$SILVA/silva_nr99_v138.2_toSpecies_trainset.fa.gz
 SPECIES=$SILVA/silva_v138.2_assignSpecies.fa.gz
 D=$REPO/dev/omega_c
 ARMS="0 1e-40"
@@ -42,6 +46,7 @@ for ds in "$@"; do
   OUT=$SLURM_SUBMIT_DIR/$ds
   mkdir -p "$OUT"
   REV=; MOCKS=; TRUTH=; BLANKS=; LEARN_ARGS=; DADA_ARGS=; CHIM_ARGS=
+  TAXREF=$GENUS; SPREF=$SPECIES
   case $ds in
     agp)
       A=$P/results/2026-12-13-agp-etoh-105/out
@@ -70,6 +75,7 @@ for ds in "$@"; do
       else LEARN_ARGS="--errfun binned-qual --binned-quals 3,10,17,22,27,35,40 --band 32"; fi
       DADA_ARGS="--band 32"
       CHIM_ARGS="--min-fold-parent-over-abundance 3.5"
+      TAXREF=$TOSPECIES; SPREF=
       ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
@@ -86,15 +92,17 @@ for ds in "$@"; do
   tabs=(); for oc in $ARMS; do tabs+=("$OUT/oc$oc/seqtab.json" "$OUT/oc$oc/seqtab_nochim.json"); done
   python3 "$D/union_fasta.py" "${tabs[@]}" > "$OUT/union.fa"
   echo "union ASVs: $(grep -c '>' "$OUT/union.fa")"
-  [ -s "$OUT/species.json" ] || {
-  "$BIN" assign-taxonomy --ref-fasta "$GENUS" --threads "$SLURM_NTASKS" -o "$OUT/tax.json" \
+  [ -s "$OUT/taxonomy.json" ] || {
+  "$BIN" assign-taxonomy --ref-fasta "$TAXREF" --threads "$SLURM_NTASKS" -o "$OUT/tax.json" \
     "$OUT/union.fa" 2> "$OUT/tax.log"
-  "$BIN" assign-species --ref-fasta "$SPECIES" -o "$OUT/species.json" "$OUT/tax.json" \
-    2> "$OUT/species.log"; }
+  if [ -n "$SPREF" ]; then
+    "$BIN" assign-species --ref-fasta "$SPREF" -o "$OUT/taxonomy.json" "$OUT/tax.json" \
+      2> "$OUT/species.log"
+  else cp "$OUT/tax.json" "$OUT/taxonomy.json"; fi; }
 
   echo "== compare $(date +%T)"
   python3 "$D/compare_arms.py" --a "oc0=$OUT/oc0" --b "oc1e-40=$OUT/oc1e-40" --dada2-rs "$BIN" \
-    --taxonomy "$OUT/species.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
+    --taxonomy "$OUT/taxonomy.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
     --tsv-dir "$OUT/compare" --threads "$SLURM_NTASKS" | tee "$OUT/compare.txt"
 done
 echo "== done $(date +%T)"

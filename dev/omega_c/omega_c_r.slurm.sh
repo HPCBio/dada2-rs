@@ -64,7 +64,7 @@ for ds in "$@"; do
   for oc in $ARMS; do echo "-- R oc$oc"; grep -v "^Sample\|^ *$\|^\.*$\|Initializing\|selfConsist\|Convergence\|total bases" "$OUT/R_oc$oc/r_arm.log"; done
 
   python3 "$D/compare_arms.py" --a "R0=$OUT/R_oc0" --b "R1e-40=$OUT/R_oc1e-40" --dada2-rs "$BIN" \
-    --taxonomy "$OUT/species.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
+    --taxonomy "$OUT/taxonomy.json" --truth "$TRUTH" --mocks "$MOCKS" ${BLANKS:+--blanks "$BLANKS"} \
     --tsv-dir "$OUT/compare_R" --threads "$SLURM_NTASKS" > "$OUT/compare_R.txt"
   {
     for oc in $ARMS; do
