@@ -730,3 +730,42 @@ fn learn_errors_diag_dir_holds_each_iteration_model() {
         assert_eq!(last[key], model[key], "last iteration {key} != final model");
     }
 }
+
+/// Stopping at `--max-consist` warns without `--verbose` and records how much
+/// each iteration moved the rates; a converged run does not warn.
+#[test]
+fn learn_errors_warns_when_not_converged() {
+    let dir = scratch("not_converged");
+    let learn = |max: &str, out: &Path| {
+        let res = Command::new(BIN)
+            .args([
+                "learn-errors",
+                fixture("sam1F.fastq.gz").to_str().unwrap(),
+                "--threads",
+                "2",
+                "--max-consist",
+                max,
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(res.status.success());
+        let model: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        (String::from_utf8_lossy(&res.stderr).into_owned(), model)
+    };
+
+    let (stderr, model) = learn("2", &dir.join("short.json"));
+    assert!(
+        stderr.contains("WARNING: not converged after 2 iterations")
+            && stderr.contains("still changing"),
+        "{stderr}"
+    );
+    assert_eq!(model["change_per_iteration"].as_array().unwrap().len(), 2);
+    assert!(model["stalled_from"].is_null());
+
+    let (stderr, model) = learn("10", &dir.join("full.json"));
+    assert_eq!(model["converged"], true);
+    assert!(!stderr.contains("not converged"), "{stderr}");
+}

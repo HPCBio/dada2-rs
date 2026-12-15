@@ -268,6 +268,11 @@ fn learn_and_write(
         converged: bool,
         stop_reason: learn_errors::StopReason,
         iterations: usize,
+        /// How much each iteration moved the fitted rates.
+        change_per_iteration: Vec<learn_errors::IterationChange>,
+        /// When the loop hit `--max-consist`: the iteration from which the
+        /// fit stopped improving, if it did.
+        stalled_from: Option<usize>,
         /// Provenance: parameters used for the dada_uniques runs that
         /// produced this err model. Embedded so a downstream `dada`
         /// invocation can validate or inherit them. See
@@ -283,11 +288,25 @@ fn learn_and_write(
         err_out: Vec<Vec<f64>>,
     }
 
+    let stalled = if result.converged {
+        None
+    } else {
+        learn_errors::stalled_from(&result.changes)
+    };
+    if !result.converged {
+        eprintln!(
+            "[{tag}] WARNING: {}",
+            not_converged_message(&result, stalled)
+        );
+    }
+
     let out = LearnErrorsOutput {
         nq: result.nq,
         converged: result.converged,
         stop_reason: result.stop_reason,
         iterations: result.iterations,
+        change_per_iteration: result.changes.clone(),
+        stalled_from: stalled,
         params: params_snapshot,
         input_quality,
         trans: learn_errors::matrix_rows(&result.trans, result.nq),
@@ -329,6 +348,42 @@ fn learn_and_write(
         }
     }
     Ok(())
+}
+
+/// Says whether more iterations would help: a fit that has levelled off is a
+/// few clusters called differently each round, one still shrinking is not.
+fn not_converged_message(
+    result: &learn_errors::LearnErrorsResult,
+    stalled: Option<usize>,
+) -> String {
+    use learn_errors::fmt_pct;
+    let n = result.iterations;
+    let head = format!("not converged after {n} iterations (--max-consist {n})");
+    match stalled {
+        Some(p) => {
+            let since = result.changes.iter().filter(|c| c.iteration >= p);
+            let (max, w) = since.fold((0.0f64, 0.0f64), |(m, w), c| {
+                (m.max(c.max_pct), w.max(c.weighted_pct))
+            });
+            format!(
+                "{head}, but the fit stopped improving at iteration {p}. Since then each \
+                 iteration has moved the rates by at most {}% ({}% weighted by bases): a few \
+                 clusters called differently from one round to the next. More iterations \
+                 would not change the model by more than that.",
+                fmt_pct(max),
+                fmt_pct(w)
+            )
+        }
+        None => {
+            let last = result.changes.last();
+            format!(
+                "{head}, and the fit was still changing: the last iteration moved the rates \
+                 by up to {}% ({}% weighted by bases). Raise --max-consist to let it settle.",
+                fmt_pct(last.map_or(0.0, |c| c.max_pct)),
+                fmt_pct(last.map_or(0.0, |c| c.weighted_pct))
+            )
+        }
+    }
 }
 
 /// Start time, input-loading time and measure level, for `--metrics-json`.

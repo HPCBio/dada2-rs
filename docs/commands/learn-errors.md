@@ -206,6 +206,24 @@ disable.
 **`--max-consist`** (default 10) — maximum self-consistency iterations, R's
 `MAX_CONSIST`.
 
+A run that reaches the limit without converging prints a warning, with or
+without `--verbose`. The warning says which of two cases it is:
+
+- **The fit stopped improving** at some iteration, and each iteration since
+  has moved the rates by about the same small amount. That is a few clusters
+  called differently from one round to the next. More iterations would not
+  change the model by more than the warning reports. Allowed to run on, such a
+  fit usually ends in a repeat that R's test counts as converged.
+- **The fit was still changing** at the last iteration. Raising
+  `--max-consist` lets it settle.
+
+The model JSON records the change at every iteration (`change_per_iteration`:
+the largest and the base-weighted relative change in the rates, in percent)
+and, when the loop stopped at the limit on a level fit, the iteration it
+levelled off at (`stalled_from`). [`plot_error_iterations.R`](../scripts/plotting.md#plot_error_iterationsr)
+plots the same thing from `--diag-dir`. R's `learnErrors` says only
+"Self-consistency loop terminated before convergence", and only when verbose.
+
 ## Denoising
 
 These mirror R's `setDadaOpt()` surface and apply to the `dada` runs performed
