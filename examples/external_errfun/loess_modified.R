@@ -17,6 +17,11 @@
 #     --errfun-cmd "Rscript examples/external_errfun/loess_modified.R" \
 #     -o err_modified.json
 #
+# The floor column defaults to Q40, as in #1307. Data whose top quality is not
+# 40 (NovaSeq 6000 bins top out at 37) name it with --floor-q, which goes before
+# the two paths dada2-rs appends:
+#   --errfun-cmd "Rscript examples/external_errfun/loess_modified.R --floor-q=37"
+#
 # Requires: dplyr, magrittr.
 
 suppressPackageStartupMessages({
@@ -25,8 +30,14 @@ suppressPackageStartupMessages({
 })
 
 args  <- commandArgs(trailingOnly = TRUE)
-trans <- as.matrix(read.table(args[1], sep = "\t", header = TRUE,
+opt   <- grep("^--floor-q=", args, value = TRUE)
+FLOOR_Q <- if (length(opt)) sub("^--floor-q=", "", opt[[1]]) else "40"
+paths <- setdiff(args, opt)
+trans <- as.matrix(read.table(paths[1], sep = "\t", header = TRUE,
                               row.names = 1, check.names = FALSE))
+if (!FLOOR_Q %in% colnames(trans))
+  stop("floor column Q", FLOOR_Q, " is not in the trans matrix (columns ",
+       colnames(trans)[1], "-", colnames(trans)[ncol(trans)], "); pass --floor-q=<top Q>")
 
 loessErrfun_mod <- function(trans) {
   qq  <- as.numeric(colnames(trans))
@@ -59,11 +70,12 @@ loessErrfun_mod <- function(trans) {
   est[est > MAX_ERROR_RATE] <- MAX_ERROR_RATE
   est[est < MIN_ERROR_RATE] <- MIN_ERROR_RATE
 
-  # Holland-Moritz monotonicity: floor every cell at its row's Q40 value.
+  # Holland-Moritz monotonicity: floor every cell at its row's Q40 value
+  # (or the --floor-q column).
   estorig <- est
   est <- est %>%
     data.frame(check.names = FALSE) %>%
-    mutate(across(everything(), ~ ifelse(. < .data[["40"]], .data[["40"]], .))) %>%
+    mutate(across(everything(), ~ ifelse(. < .data[[FLOOR_Q]], .data[[FLOOR_Q]], .))) %>%
     as.matrix()
   rownames(est) <- rownames(estorig)
   colnames(est) <- colnames(estorig)
@@ -79,4 +91,4 @@ loessErrfun_mod <- function(trans) {
 }
 
 err <- loessErrfun_mod(trans)
-write.table(err, args[2], sep = "\t", quote = FALSE, col.names = NA)
+write.table(err, paths[2], sep = "\t", quote = FALSE, col.names = NA)

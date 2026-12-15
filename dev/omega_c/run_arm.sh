@@ -28,6 +28,7 @@
 #   TRACE      1 = cluster-0 share (optional)
 #   KMER       k for the cluster-0 screen check (default 5)
 #   LEARN_ARGS extra learn-errors flags (e.g. PacBio errfun, band, k)
+#   ERRFUN_CMD learn-errors --errfun external with this --errfun-cmd (one string)
 #   DADA_ARGS  extra dada-pooled / dada flags
 #   MERGE_ARGS extra merge-pairs flags
 #   CHIM_ARGS  extra remove-bimera-denovo flags
@@ -57,6 +58,7 @@ for d in "${dirs[@]}"; do
         echo "== learn $d $(date +%T)"
         # shellcheck disable=SC2086
         "$B" learn-errors "${files[@]}" --omega-c "$OC" --threads "$JOBS" ${LEARN_ARGS:-} \
+            ${ERRFUN_CMD:+--errfun external --errfun-cmd "$ERRFUN_CMD"} \
             --verbose -o "$OUT/err_$d.json" 2> "$OUT/learn_$d.log"
         grep -h "converged\|did not converge" "$OUT/learn_$d.log" || true
     fi

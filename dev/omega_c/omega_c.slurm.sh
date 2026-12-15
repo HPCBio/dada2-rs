@@ -31,6 +31,9 @@ SILVA=/home/groups/hpcbio/data/dada2/SILVA138
 GENUS=$SILVA/silva_nr99_v138.2_toGenus_trainset.fa.gz
 TOSPECIES=$SILVA/silva_nr99_v138.2_toSpecies_trainset.fa.gz
 SPECIES=$SILVA/silva_v138.2_assignSpecies.fa.gz
+# External binned-data LOESS errfun (dada2#1307), run in the R reference image
+SIF=$P/results/2026-11-29-rref-image/tada_r4.6.2-dada2-1.42.0.sif
+LMOD="apptainer exec --no-home --cleanenv --bind /home/groups $SIF Rscript $REPO/examples/external_errfun/loess_modified.R"
 D=$REPO/dev/omega_c
 ARMS="0 1e-40"
 HALF=$((SLURM_NTASKS / 2))
@@ -46,7 +49,7 @@ for ds in "$@"; do
   OUT=$SLURM_SUBMIT_DIR/$ds
   mkdir -p "$OUT"
   REV=; MOCKS=; TRUTH=; BLANKS=; LEARN_ARGS=; DADA_ARGS=; CHIM_ARGS=; KMER=5
-  TAXREF=$GENUS; SPREF=$SPECIES
+  TAXREF=$GENUS; SPREF=$SPECIES; ERRFUN_CMD=
   case $ds in
     agp)
       A=$P/results/2026-12-13-agp-etoh-105/out
@@ -65,7 +68,7 @@ for ds in "$@"; do
       TRUTH=$P/data/F1000-Mothur-Data/truth/hmp_mock_v4.fa
       MOCKS=Mock_S280,Mock2_S366
       ;;
-    sq2e|revio|sq2e_k7|revio_k7)
+    sq2e|revio|sq2e_k7|revio_k7|revio_lm)
       [ "${ds%_k7}" = sq2e ] && F=$P/data/prepped/PacBio-Mock-SQIIe/filter || F=$P/data/prepped/PacBio-Mock-Revio/filter
       ls "$F"/*.fastq.gz | sed 's#.*/##; s/\.fastq\.gz$//' > "$OUT/names.txt"
       sed "s#.*#$F/&.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
@@ -76,12 +79,14 @@ for ds in "$@"; do
       DADA_ARGS="--band 32"
       CHIM_ARGS="--min-fold-parent-over-abundance 3.5"
       TAXREF=$TOSPECIES; SPREF=
+      # _lm: the external loess_modified.R errfun in place of binned-qual
+      if [ "$ds" = revio_lm ]; then LEARN_ARGS="--band 32"; ERRFUN_CMD=$LMOD; fi
       case $ds in *_k7)
         # k 5 barely screens a 1.5 kb read; k 7 is the HiFi setting (no R side)
         KMER=7; LEARN_ARGS="$LEARN_ARGS --kmer-size 7"; DADA_ARGS="$DADA_ARGS --kmer-size 7" ;;
       esac
       ;;
-    nova)
+    nova|nova_lm)
       # PRJNA1504839 soil 16S V3V4, NovaSeq 6000 binned Q; reads filtered for #142
       # (cutadapt-16S/corrected, truncLen 229/226); no mock, no blanks
       F=$P/results/2026-10-11-issue-142/novaseq16S/filtered
@@ -90,6 +95,7 @@ for ds in "$@"; do
       sed "s#.*#$F/&R.fastq.gz#" "$OUT/names.txt" > "$OUT/rev.txt"
       REV=$OUT/rev.txt
       LEARN_ARGS="--errfun binned-qual --binned-quals 2,11,25,37"
+      if [ "$ds" = nova_lm ]; then LEARN_ARGS=; ERRFUN_CMD="$LMOD --floor-q=37"; fi
       ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
@@ -97,7 +103,7 @@ for ds in "$@"; do
   for oc in $ARMS; do
     env B="$BIN" OUT="$OUT/oc$oc" OC="$oc" JOBS="$HALF" NAMES="$OUT/names.txt" FWD="$OUT/fwd.txt" \
       REV="$REV" MOCKS="$MOCKS" TRACE=1 KMER="$KMER" LEARN_ARGS="$LEARN_ARGS" DADA_ARGS="$DADA_ARGS" \
-      CHIM_ARGS="$CHIM_ARGS" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
+      CHIM_ARGS="$CHIM_ARGS" ERRFUN_CMD="$ERRFUN_CMD" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
   done
   wait
   cat "$OUT"/arm_oc*.log
