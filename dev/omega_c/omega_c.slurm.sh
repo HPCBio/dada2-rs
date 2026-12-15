@@ -45,7 +45,7 @@ echo "== dada2-rs $("$BIN" --version) ($(git -C "$REPO" rev-parse --short HEAD))
 for ds in "$@"; do
   OUT=$SLURM_SUBMIT_DIR/$ds
   mkdir -p "$OUT"
-  REV=; MOCKS=; TRUTH=; BLANKS=; LEARN_ARGS=; DADA_ARGS=; CHIM_ARGS=
+  REV=; MOCKS=; TRUTH=; BLANKS=; LEARN_ARGS=; DADA_ARGS=; CHIM_ARGS=; KMER=5
   TAXREF=$GENUS; SPREF=$SPECIES
   case $ds in
     agp)
@@ -65,24 +65,28 @@ for ds in "$@"; do
       TRUTH=$P/data/F1000-Mothur-Data/truth/hmp_mock_v4.fa
       MOCKS=Mock_S280,Mock2_S366
       ;;
-    sq2e|revio)
-      [ "$ds" = sq2e ] && F=$P/data/prepped/PacBio-Mock-SQIIe/filter || F=$P/data/prepped/PacBio-Mock-Revio/filter
+    sq2e|revio|sq2e_k7|revio_k7)
+      [ "${ds%_k7}" = sq2e ] && F=$P/data/prepped/PacBio-Mock-SQIIe/filter || F=$P/data/prepped/PacBio-Mock-Revio/filter
       ls "$F"/*.fastq.gz | sed 's#.*/##; s/\.fastq\.gz$//' > "$OUT/names.txt"
       sed "s#.*#$F/&.fastq.gz#" "$OUT/names.txt" > "$OUT/fwd.txt"
       TRUTH=$SLURM_SUBMIT_DIR/msa1003_truth.fa
       MOCKS=$(paste -sd, "$OUT/names.txt")
-      if [ "$ds" = sq2e ]; then LEARN_ARGS="--errfun pacbio --band 32"
+      if [ "${ds%_k7}" = sq2e ]; then LEARN_ARGS="--errfun pacbio --band 32"
       else LEARN_ARGS="--errfun binned-qual --binned-quals 3,10,17,22,27,35,40 --band 32"; fi
       DADA_ARGS="--band 32"
       CHIM_ARGS="--min-fold-parent-over-abundance 3.5"
       TAXREF=$TOSPECIES; SPREF=
+      case $ds in *_k7)
+        # k 5 barely screens a 1.5 kb read; k 7 is the HiFi setting (no R side)
+        KMER=7; LEARN_ARGS="$LEARN_ARGS --kmer-size 7"; DADA_ARGS="$DADA_ARGS --kmer-size 7" ;;
+      esac
       ;;
     *) echo "unknown dataset $ds" >&2; exit 1 ;;
   esac
   echo "== $ds: $(wc -l < "$OUT/names.txt") samples $(date +%T)"
   for oc in $ARMS; do
     env B="$BIN" OUT="$OUT/oc$oc" OC="$oc" JOBS="$HALF" NAMES="$OUT/names.txt" FWD="$OUT/fwd.txt" \
-      REV="$REV" MOCKS="$MOCKS" TRACE=1 LEARN_ARGS="$LEARN_ARGS" DADA_ARGS="$DADA_ARGS" \
+      REV="$REV" MOCKS="$MOCKS" TRACE=1 KMER="$KMER" LEARN_ARGS="$LEARN_ARGS" DADA_ARGS="$DADA_ARGS" \
       CHIM_ARGS="$CHIM_ARGS" bash "$D/run_arm.sh" > "$OUT/arm_oc$oc.log" 2>&1 &
   done
   wait
