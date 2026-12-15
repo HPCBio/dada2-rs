@@ -23,7 +23,8 @@ P=/home/groups/hpcbio/projects/hpcbio/2026-04-14-dada2-rs
 S=$SLURM_SUBMIT_DIR
 REPO=$S/pr444
 SIF=$P/results/2026-11-29-rref-image/tada_r4.6.2-dada2-1.42.0.sif
-LMOD="apptainer exec --no-home --cleanenv --bind /home/groups $SIF Rscript $REPO/examples/external_errfun/loess_modified.R --floor-q=37"
+# loess_modified.R from the #440 checkout: main lacks --floor-q (65af3b4)
+LMOD="apptainer exec --no-home --cleanenv --bind /home/groups $SIF Rscript $S/dada2-rs/examples/external_errfun/loess_modified.R --floor-q=37"
 HALF=$((SLURM_NTASKS / 2))
 
 module load Miniconda3-env
