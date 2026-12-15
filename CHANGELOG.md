@@ -23,6 +23,15 @@ minor versions may carry breaking changes).
   last iteration, and the change per iteration. The subtitle says whether the
   loop ended at a fixed point, in a cycle (and its length) or at the limit.
 
+### Changed
+
+- `learn-errors` and `errors-from-sample` warn when they stop at
+  `--max-consist` without converging, with or without `--verbose`, and say
+  whether the fit had stopped improving (a few clusters flipping between
+  rounds; more iterations will not change the model) or was still changing
+  (raise `--max-consist`). The model JSON gains `change_per_iteration` and
+  `stalled_from`; the error rates are unchanged.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

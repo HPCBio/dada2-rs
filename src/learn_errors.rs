@@ -238,6 +238,8 @@ pub struct LearnErrorsResult {
     pub iterations: usize,
     /// Why the iteration loop stopped.
     pub stop_reason: StopReason,
+    /// How much each iteration moved the fitted rates.
+    pub changes: Vec<IterationChange>,
     /// Wall time of the init pass and each iteration (issue #338).
     pub passes: Vec<LearnPass>,
     /// Each sample's dada run metrics as `(pass, sample index, metrics)`;
@@ -447,6 +449,78 @@ pub enum StopReason {
     Converged,
     /// Reached `max_consist` without finding a bit-exact match.
     MaxConsistReached,
+}
+
+/// How much one iteration moved the fitted rates: the relative change of each
+/// substitution rate, over quality scores with observed bases.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct IterationChange {
+    pub iteration: usize,
+    /// Largest relative change, in percent.
+    pub max_pct: f64,
+    /// Mean relative change weighted by the bases at each quality score, in
+    /// percent.
+    pub weighted_pct: f64,
+}
+
+fn rate_change(
+    iteration: usize,
+    err_in: &[f64],
+    err_out: &[f64],
+    trans: &[u32],
+    nq: usize,
+) -> IterationChange {
+    let (mut max, mut sum, mut bases) = (0.0f64, 0.0f64, 0.0f64);
+    for r in (0..16).filter(|r| r / 4 != r % 4) {
+        let from = (r / 4) * 4;
+        for q in 0..nq {
+            let b: u64 = (0..4).map(|j| u64::from(trans[(from + j) * nq + q])).sum();
+            let e = err_in[r * nq + q];
+            if b == 0 || e <= 0.0 {
+                continue;
+            }
+            let rel = (err_out[r * nq + q] / e - 1.0).abs();
+            max = max.max(rel);
+            sum += b as f64 * rel;
+            bases += b as f64;
+        }
+    }
+    IterationChange {
+        iteration,
+        max_pct: 100.0 * max,
+        weighted_pct: if bases > 0.0 {
+            100.0 * sum / bases
+        } else {
+            0.0
+        },
+    }
+}
+
+/// A percentage to two significant figures, without scientific notation.
+pub fn fmt_pct(x: f64) -> String {
+    if x <= 0.0 {
+        return "0".to_string();
+    }
+    let decimals = (1 - x.log10().floor() as i32).max(0) as usize;
+    format!("{x:.decimals$}")
+}
+
+/// The iteration from which a fit stopped improving: the first whose weighted
+/// change is no larger than the largest of the last three, provided at least
+/// three iterations follow it. A fit still shrinking at the end has none.
+/// Checked on NovaSeq 16S, where fits that cycle for 16-24 iterations level
+/// off by iteration 5-7 (#440).
+pub fn stalled_from(changes: &[IterationChange]) -> Option<usize> {
+    let n = changes.len();
+    if n < 4 {
+        return None;
+    }
+    let tail = changes[n - 3..]
+        .iter()
+        .map(|c| c.weighted_pct)
+        .fold(0.0f64, f64::max);
+    let i = changes.iter().position(|c| c.weighted_pct <= tail)?;
+    (n - 1 - i >= 3).then_some(changes[i].iteration)
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,6 +1081,7 @@ pub fn learn_errors(
     // catches both fixed points (cycle length 1) and longer cycles natively,
     // replacing the previous tolerance-based check and stall detector.
     let mut err_history: Vec<Vec<f64>> = Vec::with_capacity(max_consist);
+    let mut changes: Vec<IterationChange> = Vec::with_capacity(max_consist);
 
     for iter in 0..max_consist {
         iterations = iter + 1;
@@ -1176,11 +1251,17 @@ pub fn learn_errors(
         // Mirrors R's `any(sapply(errs, identical, err))` (dada.R:391).
         let iter_converged = err_history.iter().any(|prev| prev == &new_err);
 
+        let change = rate_change(iter + 1, &err, &new_err, &acc_trans, nq);
+        changes.push(change);
+
         if verbose {
             eprintln!(
-                "[learn_errors] iter={}: max |err_in - err_out| = {:.2e}",
+                "[learn_errors] iter={}: max |err_in - err_out| = {:.2e}; rates moved \
+                 by up to {}% ({}% weighted by bases)",
                 iter + 1,
                 max_delta,
+                fmt_pct(change.max_pct),
+                fmt_pct(change.weighted_pct),
             );
         }
 
@@ -1220,13 +1301,6 @@ pub fn learn_errors(
         err = new_err;
     }
 
-    if !converged && verbose && stop_reason == StopReason::MaxConsistReached {
-        eprintln!(
-            "[learn_errors] did not converge within {} iteration(s)",
-            max_consist
-        );
-    }
-
     Ok(LearnErrorsResult {
         trans: trans_final,
         err_in: err_in_final,
@@ -1235,6 +1309,7 @@ pub fn learn_errors(
         converged,
         iterations,
         stop_reason,
+        changes,
         passes,
         runs,
     })
@@ -1343,6 +1418,49 @@ pub fn learn_indels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn changes(weighted: &[f64]) -> Vec<IterationChange> {
+        weighted
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| IterationChange {
+                iteration: i + 1,
+                max_pct: 10.0 * w,
+                weighted_pct: w,
+            })
+            .collect()
+    }
+
+    /// NovaSeq forward, binned-qual, OMEGA_C 0: the first 10 iterations of a fit
+    /// that cycles from iteration 15 (#440). It levels off at iteration 5.
+    #[test]
+    fn stalled_from_finds_the_plateau() {
+        let w = [
+            91.0, 29.0, 1.1, 0.079, 0.027, 0.013, 0.020, 0.012, 0.035, 0.013,
+        ];
+        assert_eq!(stalled_from(&changes(&w)), Some(5));
+    }
+
+    /// A fit still shrinking at the limit has no plateau, however small the
+    /// change; neither do too few iterations to tell.
+    #[test]
+    fn stalled_from_needs_a_level_tail() {
+        let w = [
+            91.0, 29.0, 1.1, 0.079, 0.027, 0.013, 0.009, 0.006, 0.004, 0.003,
+        ];
+        assert_eq!(stalled_from(&changes(&w)), None);
+        assert_eq!(stalled_from(&changes(&w[..3])), None);
+        assert_eq!(stalled_from(&changes(&[0.02, 0.01, 0.02, 0.01])), Some(1));
+    }
+
+    #[test]
+    fn fmt_pct_keeps_two_significant_figures() {
+        assert_eq!(fmt_pct(0.0), "0");
+        assert_eq!(fmt_pct(97.25), "97");
+        assert_eq!(fmt_pct(1.234), "1.2");
+        assert_eq!(fmt_pct(0.0312), "0.031");
+        assert_eq!(fmt_pct(0.000149), "0.00015");
+    }
 
     /// Error-model JSONs written before the cap existed have no `wfa_max_edits`
     /// field; `#[serde(default)]` must load them with the cap unset (0).

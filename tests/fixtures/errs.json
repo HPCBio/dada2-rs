@@ -1,10 +1,28 @@
 {
   "dada2_rs_command": "learn-errors",
-  "dada2_rs_version": "0.6.0-dev.g489df36c+profile-test-opt",
+  "dada2_rs_version": "0.7.0-dev.gf6735d0e+profile-test-opt",
   "nq": 39,
   "converged": true,
   "stop_reason": "converged",
   "iterations": 3,
+  "change_per_iteration": [
+    {
+      "iteration": 1,
+      "max_pct": 97.25165385112365,
+      "weighted_pct": 81.7982963482167
+    },
+    {
+      "iteration": 2,
+      "max_pct": 57.23136259896657,
+      "weighted_pct": 9.647076255024409
+    },
+    {
+      "iteration": 3,
+      "max_pct": 0.0,
+      "weighted_pct": 0.0
+    }
+  ],
+  "stalled_from": null,
   "params": {
     "errfun": "loess",
     "max_consist": 10,
