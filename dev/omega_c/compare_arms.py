@@ -17,7 +17,8 @@ differing only in learn-time OMEGA_C: A (default 0, R learnErrors) and B
      arm; per-sample genus-level Bray-Curtis between arms.
   6. Mocks (--truth, --mocks): TP / near (1-3 edits) / FP ASVs and reads per
      mock and arm (reference-eval), for the pooled table and, when the arm has
-     one, the per-sample mock table (mocks_ps/). Near and FP reads whose ASV is
+     one, the per-sample mock table (mocks_ps/) or the mocks and blanks
+     pooled on their own (mocks_pooled/). Near and FP reads whose ASV is
      more abundant in some non-mock sample are flagged as cross-talk: in a
      pooled run a real strain from another sample can sit 1-3 edits from a
      mock allele, so "near" is not always an error.
@@ -171,6 +172,12 @@ def main():
     ap.add_argument("--truth")
     ap.add_argument("--mocks", default="", help="comma-separated mock sample names")
     ap.add_argument("--blanks", help="regex matching blank sample names")
+    ap.add_argument("--table-label", default="pooled",
+                    help="what the arm's main table is in the mock section (per-sample for a run "
+                         "denoised one sample at a time)")
+    ap.add_argument("--clean-tp", type=float, default=0.9,
+                    help="also aggregate over mocks whose exact-truth reads are at least this "
+                         "share in arm A's main table (failed or contaminated mocks left out)")
     ap.add_argument("--tsv-dir")
     ap.add_argument("--threads", type=int, default=4)
     args = ap.parse_args()
@@ -362,6 +369,7 @@ def main():
         rows = []
         agg = collections.defaultdict(collections.Counter)
         found = collections.defaultdict(set)
+        found_m = {}
         per_mock_near = collections.defaultdict(list)
         verbose = len(mocks) <= 12
         if not verbose:
@@ -376,10 +384,11 @@ def main():
                     continue
                 for x, n in row.items():
                     other_max[x] = max(other_max[x], n)
-            kinds = [("pooled", pooled)]
-            ps = os.path.join(d, "mocks_ps", "seqtab_nochim.json")
-            if os.path.exists(ps):
-                kinds.append(("per-sample", table(ps)))
+            kinds = [(args.table_label, pooled)]
+            for sub, kind in (("mocks_ps", "per-sample"), ("mocks_pooled", "mock-pool")):
+                ps = os.path.join(d, sub, "seqtab_nochim.json")
+                if os.path.exists(ps):
+                    kinds.append((kind, table(ps)))
             for m in mocks:
                 for kind, t_ in kinds:
                     row = t_.get(m, {})
@@ -398,6 +407,7 @@ def main():
                                "near": c["near"], "fp": c["FP"], "tp_reads": r["TP"], "near_reads": r["near"],
                                "near_xt": xt["near"], "fp_reads": r["FP"], "fp_xt": xt["FP"]})
                     found[lab, kind].update(x for x in row if ed.get(x) == 0)
+                    found_m[lab, kind, m] = {x for x in row if ed.get(x) == 0}
                     per_mock_near[lab, kind].append(r["near"] / tot)
                     if not verbose:
                         rows.append([m, lab, kind, tot, len(row), c["TP"], c["near"], c["FP"], r["TP"], r["near"],
@@ -418,6 +428,23 @@ def main():
                   f"{a_['near_reads'] / R_:>11.2%}{a_['near_xt'] / R_:>7.2%}{a_['fp_reads'] / R_:>9.2%}"
                   f"{a_['fp_xt'] / R_:>7.2%}{statistics.median(nm):>11.2%} /"
                   f"{nm[min(len(nm) - 1, math.ceil(0.9 * (len(nm) - 1)))]:>6.2%}")
+        clean = {r_[0] for r_ in rows if r_[1] == la and r_[2] == args.table_label
+                 and r_[3] and r_[8] / r_[3] >= args.clean_tp}
+        dirty = sorted(set(mocks) - clean)
+        print(f"\nclean mocks (exact-truth reads >= {args.clean_tp:.0%} in {la} {args.table_label}): "
+              f"{len(clean)} of {len(mocks)}; left out: {', '.join(dirty) if dirty else 'none'}")
+        if clean:
+            print(f"clean mocks: {'arm':10}{'table':>11}{'reads':>10}{'mean ASVs':>10}{'truth found':>12}"
+                  f"{'TP reads':>10}{'near reads':>11}{'(xt)':>7}{'FP reads':>9}{'(xt)':>7}{'mean FP ASVs':>14}")
+            for lab, kind in agg:
+                sel = [r_ for r_ in rows if r_[1] == lab and r_[2] == kind and r_[0] in clean]
+                R_ = sum(r_[3] for r_ in sel) or 1
+                fnd = set().union(*(found_m[lab, kind, r_[0]] for r_ in sel))
+                print(f"{'':13}{lab:10}{kind:>11}{sum(r_[3] for r_ in sel):>10}"
+                      f"{sum(r_[4] for r_ in sel) / len(sel):>10.1f}{len(fnd):>7}/{len(set(truth)):<4}"
+                      f"{sum(r_[8] for r_ in sel) / R_:>10.2%}{sum(r_[9] for r_ in sel) / R_:>11.2%}"
+                      f"{sum(r_[10] for r_ in sel) / R_:>7.2%}{sum(r_[11] for r_ in sel) / R_:>9.2%}"
+                      f"{sum(r_[12] for r_ in sel) / R_:>7.2%}{sum(r_[7] for r_ in sel) / len(sel):>14.1f}")
         rep.tsv("mocks.tsv", ["mock", "arm", "table", "reads", "asvs", "tp", "near", "fp", "tp_reads",
                               "near_reads", "near_xtalk_reads", "fp_reads", "fp_xtalk_reads"], rows)
 
