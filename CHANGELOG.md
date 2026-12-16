@@ -7,6 +7,31 @@ minor versions may carry breaking changes).
 
 ## [Unreleased]
 
+### Added
+
+- `learn-errors --diag-dir` files (`iter_NNN.json`) now carry each
+  iteration's `trans`, `err_in` and `err_out`, in the model JSON's layout. The
+  model JSON keeps only the last iteration, so these are where a fit that
+  cycles without converging can be followed.
+- `scripts/plot_errors.R` compares models: given `LABEL=model.json` for two or
+  more models, it overlays their fits on one model's observed points
+  (`--points-from`, `--label-sep`, `--legend-titles`). `--calibration FILE`
+  adds a plot of expected / observed substitutions by transition and quality
+  score, per model. One model plots as before.
+- `scripts/plot_error_iterations.R` plots how a `learn-errors` fit changes
+  between iterations, from `--diag-dir`: a heatmap of each rate against the
+  last iteration, and the change per iteration. The subtitle says whether the
+  loop ended at a fixed point, in a cycle (and its length) or at the limit.
+
+### Changed
+
+- `learn-errors` and `errors-from-sample` warn when they stop at
+  `--max-consist` without converging, with or without `--verbose`, and say
+  whether the fit had stopped improving (a few clusters flipping between
+  rounds; more iterations will not change the model) or was still changing
+  (raise `--max-consist`). The model JSON gains `change_per_iteration` and
+  `stalled_from`; the error rates are unchanged.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

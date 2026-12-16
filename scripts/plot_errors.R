@@ -17,8 +17,20 @@
 # handful of Q values and the visually prominent low-mass points carry almost
 # no weight in the fit.
 #
+# Comparison mode: given two or more models (LABEL=model.json ...), each
+# model's fitted curve is drawn in its own colour over one model's observed
+# points, so fits of the same data (two errfuns, two OMEGA_C values, two
+# iterations from --diag-dir) can be judged against each other.
+#
+# --calibration writes a second plot: expected / observed substitutions per
+# transition and quality score, each model against its own counts, with the
+# overall ratio per model in the caption. When most of the data sits at one
+# quality score, the rate plot cannot show which fit matches the data; this
+# plot can.
+#
 # Usage:
 #   Rscript plot_errors.R [options] <learn_errors.json> [output.pdf]
+#   Rscript plot_errors.R [options] --out cmp.pdf A=a.json B=b.json [...]
 #   Rscript plot_errors.R --help
 #
 # Dependencies: jsonlite, ggplot2, scales, optparse
@@ -70,26 +82,47 @@ opt_list <- list(
                            "log10 | sqrt | identity [default %default].",
                            "log10 keeps rare-quality points visible when one",
                            "binned Q dominates the counts")),
+  make_option("--points-from", type = "character", default = NULL,
+              metavar = "LABEL", dest = "points_from",
+              help = paste("Comparison mode: the model whose observed counts",
+                           "are drawn as points [default: the first]")),
+  make_option("--label-sep", type = "character", default = NULL,
+              metavar = "SEP", dest = "label_sep",
+              help = paste("Comparison mode: split each label at the first SEP",
+                           "into a colour part and a line-type part, e.g.",
+                           "'oc0/loess' with --label-sep /")),
+  make_option("--legend-titles", type = "character", default = "model,fit",
+              metavar = "A,B", dest = "legend_titles",
+              help = paste("Comparison mode: legend titles for colour and",
+                           "line type [default %default]")),
+  make_option("--calibration", type = "character", default = NULL,
+              metavar = "FILE",
+              help = paste("Also plot expected / observed substitutions by",
+                           "transition and quality score, per model, to FILE")),
   make_option("--no-obs", action = "store_false", default = TRUE,
               dest = "obs", help = "Omit the observed points"),
   make_option("--no-estimated", action = "store_false", default = TRUE,
               dest = "estimated", help = "Omit the estimated (err_out) line"),
   make_option("--no-nominal", action = "store_false", default = TRUE,
-              dest = "nominal", help = "Omit the input (err_in) dashed line"),
+              dest = "nominal",
+              help = "Omit the input (err_in) dashed line; single model only"),
   make_option("--no-theoretical", action = "store_false", default = TRUE,
               dest = "theoretical",
               help = "Omit the theoretical Phred (red) line")
 )
 
 parser <- OptionParser(
-  usage = "usage: %prog [options] <learn_errors.json> [output.pdf]",
+  usage = paste0("usage: %prog [options] <learn_errors.json> [output.pdf]\n",
+                 "       %prog [options] --out FILE LABEL=model.json ..."),
   option_list = opt_list,
   description = paste0(
     "\nPlot the error profile from `dada2-rs learn-errors`, in the style of\n",
     "DADA2's plotErrors(), with optional weighting of the observed points by\n",
-    "how much of the data actually sits at each quality score.\n")
+    "how much of the data actually sits at each quality score. Given two or\n",
+    "more models, overlay their fits. A --diag-dir iter_NNN.json file is also\n",
+    "a model.\n")
 )
-argv <- parse_args(parser, positional_arguments = c(1, 2))
+argv <- parse_args(parser, positional_arguments = c(1, Inf))
 opt  <- argv$options
 positional <- argv$args
 
@@ -136,34 +169,64 @@ show_est     <- opt$estimated
 show_nom     <- opt$nominal
 show_theo    <- opt$theoretical
 
-json_path <- positional[1]
-out_path  <- opt$out
-if (is.null(out_path)) {
-  out_path <- if (length(positional) >= 2) positional[2] else {
-    stem <- sub("\\.json$", "", basename(json_path))
-    file.path(getwd(), paste0(stem, "_errors.pdf"))
-  }
+# A trailing image path is the output (the original two-argument form). Every
+# other argument is a model, as a path or LABEL=path.
+out_path <- opt$out
+last     <- positional[length(positional)]
+if (length(positional) >= 2 && !file.exists(last) &&
+    grepl("\\.(pdf|png|svg|jpe?g|tiff?)$", last, ignore.case = TRUE)) {
+  if (is.null(out_path)) out_path <- last
+  positional <- positional[-length(positional)]
 }
+
+model_specs <- lapply(positional, function(a) {
+  if (file.exists(a) || !grepl("=", a, fixed = TRUE)) {
+    list(label = sub("\\.json$", "", basename(a)), path = a)
+  } else {
+    list(label = sub("=.*$", "", a), path = sub("^[^=]*=", "", a))
+  }
+})
+labels <- vapply(model_specs, `[[`, "", "label")
+if (anyDuplicated(labels)) {
+  stop("model labels must be unique; name them with LABEL=path")
+}
+for (m in model_specs) {
+  if (!file.exists(m$path)) stop("no such file: ", m$path)
+}
+compare <- length(model_specs) > 1
+
+json_path <- model_specs[[1]]$path
+if (is.null(out_path)) {
+  stem <- sub("\\.json$", "", basename(json_path))
+  out_path <- file.path(getwd(), paste0(stem, if (compare) "_compare" else "",
+                                        "_errors.pdf"))
+}
+
+points_from <- if (is.null(opt$points_from)) labels[1] else opt$points_from
+if (!points_from %in% labels) {
+  stop("--points-from: no model labelled '", points_from, "'")
+}
+legend_titles <- trimws(strsplit(opt$legend_titles, ",", fixed = TRUE)[[1]])
+if (length(legend_titles) < 2) legend_titles <- c(legend_titles, "fit")[1:2]
 
 # ---------------------------------------------------------------------------
 # Load JSON
 # ---------------------------------------------------------------------------
-dat <- fromJSON(json_path)
-if (!is.null(dat$type) && dat$type == "learn_errors" && !is.null(dat$data)) {
-  dat <- dat$data
+read_model <- function(path) {
+  dat <- fromJSON(path)
+  if (!is.null(dat$type) && dat$type == "learn_errors" && !is.null(dat$data)) {
+    dat <- dat$data
+  }
+  nq <- dat$nq
+  if (is.null(nq) || is.null(dat$trans) || is.null(dat$err_out)) {
+    stop(path, ": not an error model (needs nq, trans, err_out); a --diag-dir ",
+         "file needs a dada2-rs that writes the matrices")
+  }
+  # fromJSON reads 2-D arrays as matrices with rows = 16 and cols = nq.
+  to_mat <- function(x) matrix(unlist(x), nrow = 16, ncol = nq, byrow = FALSE)
+  list(nq = nq, trans = to_mat(dat$trans), err_in = to_mat(dat$err_in),
+       err_out = to_mat(dat$err_out))
 }
-
-nq        <- dat$nq
-trans_mat <- dat$trans    # 16 x nq
-err_in    <- dat$err_in   # 16 x nq
-err_out   <- dat$err_out  # 16 x nq
-
-# fromJSON reads 2-D arrays as matrices with rows = 16 and cols = nq.
-trans_mat <- matrix(unlist(trans_mat), nrow = 16, ncol = nq, byrow = FALSE)
-err_in    <- matrix(unlist(err_in),    nrow = 16, ncol = nq, byrow = FALSE)
-err_out   <- matrix(unlist(err_out),   nrow = 16, ncol = nq, byrow = FALSE)
-
-quality <- seq(0, nq - 1)   # quality score values 0 .. nq-1
 
 # ---------------------------------------------------------------------------
 # Build the long-format table
@@ -172,74 +235,124 @@ quality <- seq(0, nq - 1)   # quality score values 0 .. nq-1
 # quality score. Sums to 1 within each reference base, so it is comparable
 # across panels in a row.
 # ---------------------------------------------------------------------------
-rows <- list()
-for (nti in seq_along(nts)) {
-  # Total observations originating from reference nucleotide nti per quality.
-  row_total <- colSums(trans_mat[((nti - 1) * 4 + 1):((nti - 1) * 4 + 4), ,
-                                 drop = FALSE])
-  grand <- sum(row_total)
-  mass  <- if (grand > 0) row_total / grand else rep(NA_real_, nq)
+model_frame <- function(m) {
+  nq        <- m$nq
+  trans_mat <- m$trans
+  quality   <- seq(0, nq - 1)   # quality score values 0 .. nq-1
+  rows <- list()
+  for (nti in seq_along(nts)) {
+    # Total observations originating from reference nucleotide nti per quality.
+    row_total <- colSums(trans_mat[((nti - 1) * 4 + 1):((nti - 1) * 4 + 4), ,
+                                   drop = FALSE])
+    grand <- sum(row_total)
+    mass  <- if (grand > 0) row_total / grand else rep(NA_real_, nq)
 
-  for (ntj in seq_along(nts)) {
-    r       <- (nti - 1) * 4 + (ntj - 1) + 1  # 1-indexed row in matrix
-    label   <- paste0(nts[nti], "→", nts[ntj])
-    is_self <- nti == ntj
+    for (ntj in seq_along(nts)) {
+      r       <- (nti - 1) * 4 + (ntj - 1) + 1  # 1-indexed row in matrix
+      label   <- paste0(nts[nti], "→", nts[ntj])
+      is_self <- nti == ntj
 
-    counts   <- trans_mat[r, ]
-    obs_rate <- ifelse(row_total > 0, counts / row_total, NA_real_)
+      counts   <- trans_mat[r, ]
+      obs_rate <- ifelse(row_total > 0, counts / row_total, NA_real_)
 
-    # Theoretical Phred rate: errors = (1/3)*10^(-Q/10), self = 1-10^(-Q/10)
-    theoretical <- if (is_self) {
-      1 - 10 ^ (-quality / 10)
-    } else {
-      (1 / 3) * 10 ^ (-quality / 10)
+      # Theoretical Phred rate: errors = (1/3)*10^(-Q/10), self = 1-10^(-Q/10)
+      theoretical <- if (is_self) {
+        1 - 10 ^ (-quality / 10)
+      } else {
+        (1 / 3) * 10 ^ (-quality / 10)
+      }
+
+      rows[[length(rows) + 1]] <- data.frame(
+        Quality     = quality,
+        Transition  = label,
+        from        = nts[nti],
+        to          = nts[ntj],
+        is_self     = is_self,
+        count       = counts,
+        total       = row_total,
+        mass        = mass,
+        Observed    = obs_rate,
+        Estimated   = m$err_out[r, ],
+        Nominal     = m$err_in[r, ],
+        Theoretical = theoretical,
+        stringsAsFactors = FALSE
+      )
     }
-
-    rows[[length(rows) + 1]] <- data.frame(
-      Quality     = quality,
-      Transition  = label,
-      from        = nts[nti],
-      to          = nts[ntj],
-      is_self     = is_self,
-      count       = counts,
-      total       = row_total,
-      mass        = mass,
-      Observed    = obs_rate,
-      Estimated   = err_out[r, ],
-      Nominal     = err_in[r, ],
-      Theoretical = theoretical,
-      stringsAsFactors = FALSE
-    )
   }
+  df <- do.call(rbind, rows)
+
+  # Calibration needs the raw counts and rates before they are blanked for
+  # drawing.
+  df$n_sub    <- df$count
+  df$rate_fit <- df$Estimated
+
+  # Self-transitions (A→A etc.) are not errors; blank observed, estimated, and
+  # nominal so only the theoretical line shows — matching DADA2's plotErrors.
+  df$Observed[df$is_self]  <- NA_real_
+  df$Estimated[df$is_self] <- NA_real_
+  df$Nominal[df$is_self]   <- NA_real_
+
+  # Zero counts have no point to draw and break a log-transformed size scale.
+  df$count[!is.na(df$count) & df$count <= 0] <- NA_real_
+
+  # Zero rates cannot be drawn on a log axis.
+  for (col in c("Observed", "Estimated", "Nominal", "Theoretical")) {
+    df[[col]][!is.na(df[[col]]) & df[[col]] <= 0] <- NA_real_
+  }
+
+  # Drop points at quality scores holding a negligible share of the data.
+  if (min_mass > 0) {
+    df$Observed[!is.na(df$mass) & df$mass < min_mass] <- NA_real_
+  }
+
+  # Fix factor order: A→A, A→C, … T→T (row-major, ref varies slowest)
+  trans_levels <- paste0(rep(nts, each = 4), "→", rep(nts, times = 4))
+  df$Transition <- factor(df$Transition, levels = trans_levels)
+
+  df <- df[df$from %in% nti_sel & df$to %in% ntj_sel, ]
+  df$Transition <- droplevels(df$Transition)
+  if (nrow(df) == 0) stop("no transitions selected")
+  df
 }
-df <- do.call(rbind, rows)
 
-# Self-transitions (A→A etc.) are not errors; blank observed, estimated, and
-# nominal so only the theoretical line shows — matching DADA2's plotErrors.
-df$Observed[df$is_self]  <- NA_real_
-df$Estimated[df$is_self] <- NA_real_
-df$Nominal[df$is_self]   <- NA_real_
+frames <- lapply(model_specs, function(m) {
+  f <- model_frame(read_model(m$path))
+  f$model <- m$label
+  f
+})
+names(frames) <- labels
+df <- frames[[points_from]]
 
-# Zero counts have no point to draw and break a log-transformed size scale.
-df$count[!is.na(df$count) & df$count <= 0] <- NA_real_
-
-# Zero rates cannot be drawn on a log axis.
-for (col in c("Observed", "Estimated", "Nominal", "Theoretical")) {
-  df[[col]][!is.na(df[[col]]) & df[[col]] <= 0] <- NA_real_
+save_plot <- function(p, path) {
+  # cairo_pdf renders the arrow/bullet glyphs the base pdf() device substitutes.
+  dev <- if (grepl("\\.pdf$", path, ignore.case = TRUE) &&
+             isTRUE(capabilities("cairo"))) grDevices::cairo_pdf else NULL
+  ggsave(path, plot = p, width = width, height = height, device = dev)
+  message("Plot written to: ", path)
 }
 
-# Drop points at quality scores holding a negligible share of the data.
-if (min_mass > 0) {
-  df$Observed[!is.na(df$mass) & df$mass < min_mass] <- NA_real_
+style_panels <- function(p) {
+  p + theme_bw(base_size = 11) +
+    theme(
+      strip.background = element_rect(fill = "grey92", colour = NA),
+      strip.text       = element_text(face = "bold"),
+      panel.grid.minor = element_blank()
+    )
 }
 
-# Fix factor order: A→A, A→C, … T→T (row-major, ref varies slowest)
-trans_levels <- paste0(rep(nts, each = 4), "→", rep(nts, times = 4))
-df$Transition <- factor(df$Transition, levels = trans_levels)
+# Colour-blind-safe (Okabe-Ito), without the vermillion that would read as the
+# red theoretical line.
+model_colours <- c("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9",
+                   "#000000", "#F0E442")
 
-df <- df[df$from %in% nti_sel & df$to %in% ntj_sel, ]
-df$Transition <- droplevels(df$Transition)
-if (nrow(df) == 0) stop("no transitions selected")
+split_label <- function(lab) {
+  sep <- opt$label_sep
+  if (is.null(sep) || !grepl(sep, lab, fixed = TRUE)) {
+    return(c(lab, if (is.null(sep)) NA_character_ else ""))
+  }
+  i <- regexpr(sep, lab, fixed = TRUE)
+  c(substr(lab, 1, i - 1), substr(lab, i + nchar(sep), nchar(lab)))
+}
 
 # ---------------------------------------------------------------------------
 # Plot
@@ -254,7 +367,8 @@ if (mass_shading) {
   shade <- unique(shade[, c("Transition", "Quality", "mass")])
   mx <- max(shade$mass)
   # Finite y bounds: -Inf/Inf are NaN under the log10 transform.
-  yv <- unlist(df[, c("Observed", "Estimated", "Nominal", "Theoretical")])
+  yv <- unlist(do.call(rbind, frames)[, c("Observed", "Estimated", "Nominal",
+                                          "Theoretical")])
   yv <- yv[is.finite(yv) & yv > 0]
   shade$y_lo <- min(yv)
   shade$y_hi <- max(yv)
@@ -268,32 +382,78 @@ if (mass_shading) {
                              guide = "none")
 }
 
-if (show_obs) {
-  pt_aes <- switch(
-    mass_mode,
-    both   = aes(y = Observed, size = count, colour = mass),
-    size   = aes(y = Observed, size = count),
-    colour = aes(y = Observed, colour = mass),
-    none   = aes(y = Observed)
-  )
-  p <- p + if (mass_mode %in% c("both", "colour")) {
-    geom_point(pt_aes, na.rm = TRUE)
-  } else {
-    geom_point(pt_aes, na.rm = TRUE, colour = "gray40")
+if (!compare) {
+  if (show_obs) {
+    pt_aes <- switch(
+      mass_mode,
+      both   = aes(y = Observed, size = count, colour = mass),
+      size   = aes(y = Observed, size = count),
+      colour = aes(y = Observed, colour = mass),
+      none   = aes(y = Observed)
+    )
+    p <- p + if (mass_mode %in% c("both", "colour")) {
+      geom_point(pt_aes, na.rm = TRUE)
+    } else {
+      geom_point(pt_aes, na.rm = TRUE, colour = "gray40")
+    }
   }
-}
 
-if (show_theo) {
-  p <- p + geom_line(aes(y = Theoretical), colour = "red2",
-                     linewidth = 0.6, na.rm = TRUE)
-}
-if (show_nom) {
-  p <- p + geom_line(aes(y = Nominal), colour = "gray30", linewidth = 0.6,
-                     linetype = "dashed", na.rm = TRUE)
-}
-if (show_est) {
-  p <- p + geom_line(aes(y = Estimated), colour = "black",
-                     linewidth = 0.8, na.rm = TRUE)
+  if (show_theo) {
+    p <- p + geom_line(aes(y = Theoretical), colour = "red2",
+                       linewidth = 0.6, na.rm = TRUE)
+  }
+  if (show_nom) {
+    p <- p + geom_line(aes(y = Nominal), colour = "gray30", linewidth = 0.6,
+                       linetype = "dashed", na.rm = TRUE)
+  }
+  if (show_est) {
+    p <- p + geom_line(aes(y = Estimated), colour = "black",
+                       linewidth = 0.8, na.rm = TRUE)
+  }
+} else {
+  # Lines take the colour scale, so the mass share moves to the point fill.
+  if (show_obs) {
+    pt_aes <- switch(
+      mass_mode,
+      both   = aes(y = Observed, size = count, fill = mass),
+      size   = aes(y = Observed, size = count),
+      colour = aes(y = Observed, fill = mass),
+      none   = aes(y = Observed)
+    )
+    p <- p + if (mass_mode %in% c("both", "colour")) {
+      geom_point(pt_aes, na.rm = TRUE, shape = 21, colour = "gray30",
+                 stroke = 0.15)
+    } else {
+      geom_point(pt_aes, na.rm = TRUE, colour = "gray40")
+    }
+  }
+  if (show_theo) {
+    p <- p + geom_line(aes(y = Theoretical), colour = "red2",
+                       linewidth = 0.6, na.rm = TRUE)
+  }
+  if (show_est) {
+    lines <- do.call(rbind, frames)
+    parts <- t(vapply(lines$model, split_label, c("", "")))
+    lines$colour_by   <- factor(parts[, 1], levels = unique(
+      vapply(labels, function(l) split_label(l)[1], "")))
+    lines$linetype_by <- parts[, 2]
+    if (is.null(opt$label_sep)) {
+      p <- p + geom_line(data = lines,
+                         aes(y = Estimated, colour = colour_by, group = model),
+                         linewidth = 0.7, na.rm = TRUE)
+    } else {
+      lines$linetype_by <- factor(lines$linetype_by, levels = unique(
+        vapply(labels, function(l) split_label(l)[2], "")))
+      p <- p + geom_line(data = lines,
+                         aes(y = Estimated, colour = colour_by,
+                             linetype = linetype_by, group = model),
+                         linewidth = 0.7, na.rm = TRUE) +
+        labs(linetype = legend_titles[2])
+    }
+    p <- p + scale_colour_manual(values = rep(model_colours, length.out =
+                                                nlevels(lines$colour_by)),
+                                 name = legend_titles[1])
+  }
 }
 
 p <- p + scale_y_log10(labels = scales::label_log())
@@ -309,24 +469,34 @@ if (show_obs && mass_mode %in% c("both", "size")) {
   }
 }
 if (show_obs && mass_mode %in% c("both", "colour")) {
-  p <- p + scale_colour_viridis_c(
+  mass_scale <- if (compare) scale_fill_viridis_c else scale_colour_viridis_c
+  p <- p + mass_scale(
     name   = "Share of\nobservations",
     trans  = "sqrt",
     labels = scales::label_percent(accuracy = 1)
   )
 }
 
-caption <- paste0(
-  if (show_obs) "points: observed  •  " else "",
-  if (show_est) "solid: estimated (err_out)  •  " else "",
-  if (show_nom) "dashed: nominal (err_in)  •  " else "",
-  if (show_theo) "red: theoretical Phred  •  " else ""
-)
+caption <- if (!compare) {
+  paste0(
+    if (show_obs) "points: observed  •  " else "",
+    if (show_est) "solid: estimated (err_out)  •  " else "",
+    if (show_nom) "dashed: nominal (err_in)  •  " else "",
+    if (show_theo) "red: theoretical Phred  •  " else ""
+  )
+} else {
+  paste0(
+    if (show_obs) sprintf("points: observed in %s  •  ", points_from) else "",
+    if (show_est) "lines: estimated (err_out) per model  •  " else "",
+    if (show_theo) "red: theoretical Phred  •  " else ""
+  )
+}
 caption <- sub("  •  $", "", caption)
 if (show_obs && mass_mode %in% c("both", "colour")) {
   caption <- paste0(
     caption,
-    "\ncolour: fraction of all observations from the reference base at that Q"
+    "\n", if (compare) "fill" else "colour",
+    ": fraction of all observations from the reference base at that Q"
   )
 }
 if (min_mass > 0) {
@@ -343,19 +513,55 @@ p <- p +
     y       = "Error frequency",
     title   = title,
     caption = caption
-  ) +
-  theme_bw(base_size = 11) +
-  theme(
-    strip.background = element_rect(fill = "grey92", colour = NA),
-    strip.text       = element_text(face = "bold"),
-    panel.grid.minor = element_blank()
   )
+p <- style_panels(p)
 
 # ---------------------------------------------------------------------------
 # Save
 # ---------------------------------------------------------------------------
-# cairo_pdf renders the arrow/bullet glyphs the base pdf() device substitutes.
-dev <- if (grepl("\\.pdf$", out_path, ignore.case = TRUE) &&
-           isTRUE(capabilities("cairo"))) grDevices::cairo_pdf else NULL
-ggsave(out_path, plot = p, width = width, height = height, device = dev)
-message("Plot written to: ", out_path)
+save_plot(p, out_path)
+
+# ---------------------------------------------------------------------------
+# Calibration: expected / observed substitutions, each model on its own counts
+# ---------------------------------------------------------------------------
+if (!is.null(opt$calibration)) {
+  cal <- do.call(rbind, lapply(frames, function(f) {
+    f <- f[!f$is_self & f$total > 0, ]
+    f$expected <- f$rate_fit * f$total
+    f
+  }))
+  overall <- vapply(labels, function(l) {
+    f <- cal[cal$model == l, ]
+    sum(f$expected) / sum(f$n_sub)
+  }, 0)
+  for (l in labels) {
+    message(sprintf("expected / observed substitutions, %s: %.3f", l,
+                    overall[[l]]))
+  }
+  pts <- cal[cal$n_sub > 0, ]
+  pts$ratio <- pts$expected / pts$n_sub
+  pts$model <- factor(pts$model, levels = labels)
+  pc <- ggplot(pts, aes(Quality, ratio, colour = model)) +
+    geom_hline(yintercept = 1, colour = "gray40") +
+    geom_point(aes(size = total), alpha = 0.7) +
+    scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+    scale_size(range = c(0.3, 3.5), trans = "log10", guide = "none") +
+    scale_colour_manual(values = rep(model_colours, length.out = length(labels)),
+                        name = "model") +
+    facet_wrap(~Transition, nrow = length(nti_sel)) +
+    labs(
+      x = "Consensus quality score",
+      y = "expected / observed substitutions",
+      title = paste(title, "— calibration"),
+      caption = paste0(
+        "expected = fitted rate × bases of the reference nucleotide at that Q;",
+        " observed = substitutions counted there (each model on its own counts)",
+        "\npoint area: bases at that Q (log scale); quality scores with no",
+        " observed substitution are not drawn",
+        "\nall substitutions: ",
+        paste(sprintf("%s %.2f×", labels, overall), collapse = ", ")
+      )
+    )
+  pc <- style_panels(pc)
+  save_plot(pc, opt$calibration)
+}
