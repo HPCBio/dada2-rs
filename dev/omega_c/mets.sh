@@ -54,13 +54,20 @@ for step in "$@"; do
         done | B=$B DATA=$DATA OUT=$OUT xargs -r -P "$JOBS" -n2 sh -c \
             '"$B" filter-and-trim --fwd "$DATA/fastq/$2.fastq.gz" --sample-name "$1" \
                 --trunc-len 150 --trunc-q 2 --max-ee 2 --max-n 0 \
-                --filt "$OUT/filtered/$1.fastq.gz" -o "$OUT/filtered/$1.json" 2>/dev/null' _
-        : > "$OUT/kept.txt"
+                --filt "$OUT/filtered/$1.fastq.gz" -o "$OUT/filtered/$1.json.tmp" \
+                2> "$OUT/filtered/$1.log" && mv "$OUT/filtered/$1.json.tmp" "$OUT/filtered/$1.json"' _ ||
+            echo "filter: some samples failed; see filtered/<sample>.log" >&2
+        : > "$OUT/kept.txt"; : > "$OUT/filter_failed.txt"
         tail -n +2 "$S" | cut -f2 | while read -r s; do
-            [ -s "$OUT/filtered/$s.json" ] || { echo "filter: no output for $s" >&2; exit 1; }
+            if [ ! -s "$OUT/filtered/$s.json" ]; then
+                echo "filter: no output for $s: $(tail -1 "$OUT/filtered/$s.log" 2>/dev/null)" >&2
+                echo "$s" >> "$OUT/filter_failed.txt"; continue
+            fi
             if [ "$(reads_of "$s")" -gt 0 ]; then echo "$s" >> "$OUT/kept.txt"; fi
         done
-        echo "kept $(wc -l < "$OUT/kept.txt") of $(($(wc -l < "$S") - 1)) samples"
+        echo "kept $(wc -l < "$OUT/kept.txt") of $(($(wc -l < "$S") - 1)) samples; failed $(wc -l < "$OUT/filter_failed.txt")"
+        # a failed sample must not vanish silently from the comparison
+        [ ! -s "$OUT/filter_failed.txt" ] || exit 1
         ;;
     learn)
         # learn-errors reads samples in order until it has enough bases, as R
@@ -105,7 +112,8 @@ for step in "$@"; do
         done; done; done | B=$B OUT=$OUT xargs -r -P "$JOBS" -n2 sh -c \
             '"$B" dada "$OUT/filtered/$1.fastq.gz" --sample-name "$1" --error-model "$0/err_fwd.json" \
                 --threads 1 -o "$0/dada_fwd/$1.json.tmp" 2>> "$0/dada_fwd.log" &&
-                mv "$0/dada_fwd/$1.json.tmp" "$0/dada_fwd/$1.json"'
+                mv "$0/dada_fwd/$1.json.tmp" "$0/dada_fwd/$1.json"' ||
+            { echo "denoise: some samples failed; see dada_fwd.log in each model dir" >&2; exit 1; }
         # mocks and blanks pooled on their own, per run and model
         for r in $RUNS; do
             mocks_blanks "$r" > "$OUT/$r/mocks_blanks.txt"
